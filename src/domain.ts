@@ -5,6 +5,8 @@ export const priorityLabels = { 1: 'Baja', 2: 'Normal', 3: 'Alta' } as const;
 export type Draft = {
   title: string; date: string; start: number; end: number;
   calendar: CalendarId; source: Source; mailId?: string; locked?: boolean; priority?: Priority;
+  /** Set when the event is a work session booked for a task. */
+  taskId?: string;
 };
 export type Event = Draft & { id: string };
 export const calendars = [
@@ -172,10 +174,23 @@ export function parseAxel(input: string, selected: string): Draft | undefined {
   return { title: title[0].toUpperCase() + title.slice(1), date, start, end, calendar: calendar ? calendar.id : 'personal', source: 'axel' };
 }
 
+// Move verbs, optionally with attached pronouns: "cambia", "cámbiame", "muévemelo", "pásala", "reprogramar"...
+const moveVerb = /^(?:c[aá]mbia(?:r)?|mu[eé]ve|mover|reprogr[aá]ma(?:r)?|p[aá]sa(?:r)?)(?:me|te|nos|se)?(?:lo|la|los|las)?(?:\s+|$)(.*)$/iu;
+const moveDayOnly = new RegExp(String.raw`^(.+?)\s+(?:al|para\s+el)\s+(?:d[ií]a\s+)?${axelDay}\s*[.!]?$`, 'iu');
+
+// Without a time ("mueve el laboratorio al jueves"), the event keeps its start time and duration.
+function readAxelDayOnlyMove(input: string, selected: string) {
+  const match = input.trim().match(moveDayOnly);
+  if (!match) return;
+  const date = axelDate(match[2], selected);
+  if (!date) return;
+  return { title: match[1].trim(), date, start: undefined, end: undefined, name: undefined };
+}
+
 export function parseAxelMove(input: string, selected: string) {
-  const command = input.trim().match(/^(?:cambia(?:r)?|mueve|mover|reprograma(?:r)?)(?:\s+|$)(.*)$/iu);
+  const command = input.trim().match(moveVerb);
   if (!command) return undefined;
-  const schedule = readAxelSchedule(command[1], selected, true);
+  const schedule = readAxelSchedule(command[1], selected, true) ?? readAxelDayOnlyMove(command[1], selected);
   if (!schedule || schedule.name) return null;
   const origin = schedule.title.match(moveFromDay);
   if (!origin) return { ...schedule, fromDate: undefined };
@@ -212,6 +227,10 @@ export const seedEvents: Event[] = sample.map(([day, title, calendar, start, end
   ({ id: 'seed-' + index, title, calendar, date: addDays(demoDay, day), start: minutes(start), end: minutes(end), source: 'manual' }));
 type MailItem = Pick<Draft, 'title' | 'date' | 'start' | 'end' | 'calendar'> & {
   id: string; sender: string; time: string; text: string; targetId?: string;
+  /** What Axel suggests turning the email into. The user can always pick the other option. */
+  suggest?: 'event' | 'task';
+  /** Task suggestion: deadline, estimated minutes and the group it belongs to. */
+  due?: string; estimate?: number; groupId?: string;
 };
 export const mail: readonly MailItem[] = [
   {
@@ -222,5 +241,17 @@ export const mail: readonly MailItem[] = [
   },
   { id: 'lab', sender: 'Coordinación académica', time: '09:24', title: 'Tutoría de laboratorio', text: 'Sesión de repaso el miércoles a las 11:30 en el aula B02.', date: demoDay, start: minutes(11, 30), end: minutes(12, 30), calendar: 'uni' },
   { id: 'sync', sender: 'Equipo de prácticas', time: '08:51', title: 'Seguimiento de prácticas', text: 'Revisión de tareas este miércoles a las 16:30.', date: demoDay, start: minutes(16, 30), end: minutes(17, 30), calendar: 'work' },
+  {
+    id: 'redes-p5', sender: 'Profesorado de Redes', time: '11:42', title: 'Informe de la práctica 5',
+    text: 'Recordad que el informe de la práctica 5 se entrega el lunes 30 de noviembre por el campus. Calculad unas 3 horas de trabajo.',
+    suggest: 'task', due: addDays(demoDay, 5), estimate: 180, groupId: 'task-redes',
+    date: addDays(demoDay, 4), start: minutes(10), end: minutes(13), calendar: 'uni',
+  },
+  {
+    id: 'bd-sql', sender: 'Profesorado de Bases de datos', time: '10:30', title: 'Ejercicios de SQL para el martes',
+    text: 'Tenéis una hoja de ejercicios de consultas SQL para entregar el martes 1 de diciembre. Es corta, una hora y media como mucho.',
+    suggest: 'task', due: addDays(demoDay, 6), estimate: 90, groupId: 'task-bd',
+    date: addDays(demoDay, 5), start: minutes(17), end: minutes(18, 30), calendar: 'uni',
+  },
   { id: 'plan', sender: 'Ana García', time: 'Ayer', title: 'Café para ponernos al día', text: '¿Nos vemos el jueves a las 17:00?', date: addDays(demoDay, 1), start: minutes(17), end: minutes(18), calendar: 'personal' },
 ];
