@@ -1,13 +1,16 @@
 import './style.css';
-import { ArrowUp, BookOpen, BriefcaseBusiness, CalendarDays, Check, ChevronLeft, ChevronRight, CircleCheck, GraduationCap, Heart, Inbox, Lock, PanelRightClose, Plus, SlidersHorizontal, Sparkles, TriangleAlert, X } from 'lucide-static';
+import { ArrowUp, Bell, BookOpen, BriefcaseBusiness, CalendarDays, Check, ChevronLeft, ChevronRight, CircleCheck, Folder, GraduationCap, Heart, Inbox, ListChecks, Lock, PanelRightClose, Pencil, Plus, SlidersHorizontal, Sparkles, TriangleAlert, X } from 'lucide-static';
 import { addDays, calendars, clock, conflicts, dateLabel, dayEnd, dayStart, defaultPriorities, demoDay, eventPriority, findEventsToMove, mail, nextSlot, overlapPairs, overlaps, parseAxel, parseAxelMove, priorityLabels, resolveOverlap, seedEvents, weekStart } from './domain';
 import type { CalendarId, Draft, Event, Priority } from './domain';
+import { childrenOf, daysUntil, descendantIds, dueLabel, durationLabel, openTasks, possibleParents, progress, recommendSessions, removeTask, seedTasks, setDone, sortTasks, taskPath, updateTask } from './tasks';
+import { computeAlerts } from './alerts';
+import type { TaskKind, TaskNode } from './tasks';
 
 const root = document.querySelector<HTMLDivElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#dialog')!;
 const toast = document.querySelector<HTMLDivElement>('#toast')!;
 const storageKey = 'axis-sprint3-v1';
-type Stored = { events: Event[]; priorities: typeof defaultPriorities; resolvedChanges?: string[] };
+type Stored = { events: Event[]; priorities: typeof defaultPriorities; resolvedChanges?: string[]; tasks?: TaskNode[]; dismissedAlerts?: string[] };
 type Proposal = Draft & { targetId?: string; overlapWith?: string };
 function restore(): Stored {
   try {
@@ -16,10 +19,12 @@ function restore(): Stored {
   } catch { /* Start with the demo when storage is unavailable. */ }
   return { events: seedEvents, priorities: { ...defaultPriorities } };
 }
-let { events, priorities, resolvedChanges = [] } = restore();
+let { events, priorities, resolvedChanges = [], tasks = seedTasks, dismissedAlerts = [] } = restore();
 let selected = demoDay;
 let view: 'week' | 'day' = 'week';
-let page: 'agenda' | 'inbox' = 'agenda';
+let page: 'agenda' | 'inbox' | 'tasks' = 'agenda';
+let showDone = false;
+let alertsOpen = false;
 let accentPanel = !matchMedia('(max-width: 900px)').matches;
 let pending: Proposal | undefined;
 let moveSelection: { request: NonNullable<ReturnType<typeof parseAxelMove>>; events: Event[] } | undefined;
@@ -28,16 +33,16 @@ const visible = new Set<CalendarId>(calendars.map(calendar => calendar.id));
 let toastTimer: number | undefined;
 
 function save() {
-  try { localStorage.setItem(storageKey, JSON.stringify({ events, priorities, resolvedChanges })); }
+  try { localStorage.setItem(storageKey, JSON.stringify({ events, priorities, resolvedChanges, tasks, dismissedAlerts })); }
   catch { notify('Los cambios estarán disponibles durante esta sesión.'); }
 }
 const escape = (value: string) => value.replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 const icons = {
-  'arrow-up': ArrowUp, 'book-open': BookOpen, 'briefcase-business': BriefcaseBusiness,
+  'arrow-up': ArrowUp, bell: Bell, 'book-open': BookOpen, 'briefcase-business': BriefcaseBusiness,
   'calendar-days': CalendarDays, check: Check, 'chevron-left': ChevronLeft, 'chevron-right': ChevronRight,
-  'circle-check': CircleCheck, 'graduation-cap': GraduationCap, heart: Heart, inbox: Inbox, lock: Lock,
-  'panel-right-close': PanelRightClose, plus: Plus, 'sliders-horizontal': SlidersHorizontal,
+  'circle-check': CircleCheck, folder: Folder, 'graduation-cap': GraduationCap, heart: Heart, inbox: Inbox,
+  'list-checks': ListChecks, lock: Lock, 'panel-right-close': PanelRightClose, pencil: Pencil, plus: Plus, 'sliders-horizontal': SlidersHorizontal,
   sparkles: Sparkles, 'triangle-alert': TriangleAlert, x: X,
 };
 const icon = (name: keyof typeof icons, size = 18) =>
@@ -48,13 +53,13 @@ const eventTime = (draft: Draft) => `${clock(draft.start)} – ${clock(draft.end
 const eventSchedule = (draft: Draft) =>
   `${cap(dateLabel(draft.date, { weekday: 'long', day: 'numeric', month: 'short' }))} · ${eventTime(draft)}`;
 const mailApplied = (item: typeof mail[number]) =>
-  item.targetId ? resolvedChanges.includes(item.id) : events.some(event => event.mailId === item.id);
+  item.targetId ? resolvedChanges.includes(item.id) : events.some(event => event.mailId === item.id) || tasks.some(task => task.mailId === item.id);
 const mailNeedsAction = (item: typeof mail[number]) =>
   !mailApplied(item) && (!item.targetId || events.some(event => event.id === item.targetId));
 const calendarOf = (id: CalendarId) => calendars.find(calendar => calendar.id === id)!;
 const btn = (action: string, label: string, symbol: keyof typeof icons) => `<button class="icon-btn" type="button" data-action="${action}" title="${label}" aria-label="${label}">${icon(symbol)}</button>`;
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-const examples = ['Tutoría el siguiente jueves a las 17:00', 'Reunión el miércoles a las 16:30', 'Estudiar mates el 3 de diciembre de 9 a 11', 'Mueve la reunión de prácticas al viernes a las 12:30'];
+const examples = ['¿Qué hago ahora?', 'Tutoría el siguiente jueves a las 17:00', 'Reunión el miércoles a las 16:30', 'Estudiar mates el 3 de diciembre de 9 a 11', 'Mueve la reunión de prácticas al viernes a las 12:30'];
 const hours = Array.from({ length: (dayEnd - dayStart) / 60 }, (_, i) => dayStart + i * 60);
 
 function notify(text: string) {
@@ -69,6 +74,7 @@ function sidebar() {
     <nav class="main-nav" aria-label="Aplicación">
       <button data-action="agenda" class="${page === 'agenda' ? 'active' : ''}" ${page === 'agenda' ? 'aria-current="page"' : ''}>${icon('calendar-days')} Agenda</button>
       <button data-action="inbox" class="${page === 'inbox' ? 'active' : ''}" ${page === 'inbox' ? 'aria-current="page"' : ''}>${icon('inbox')} Correo <span class="nav-count">${mail.filter(mailNeedsAction).length}</span></button>
+      <button data-action="tasks" class="${page === 'tasks' ? 'active' : ''}" ${page === 'tasks' ? 'aria-current="page"' : ''}>${icon('list-checks')} Tareas <span class="nav-count">${pendingTasks().length}</span></button>
     </nav>
     <div class="side-rule"></div>
     <div class="side-caption"><h2>Mis calendarios</h2>${btn('priorities', 'Editar prioridades', 'sliders-horizontal')}</div>
@@ -154,17 +160,26 @@ function mailCard(item: typeof mail[number]) {
   const applied = mailApplied(item);
   const change = Boolean(item.targetId);
   const available = mailNeedsAction(item);
-  const status = change ? 'Cambio aplicado' : 'En agenda';
-  const action = change ? 'Revisar cambio' : 'Revisar propuesta';
+  const asTask = tasks.some(task => task.mailId === item.id);
+  const status = change ? 'Cambio aplicado' : asTask ? 'En tareas' : 'En agenda';
+  const suggestTask = item.suggest === 'task';
+  const preview = suggestTask && item.due
+    ? `Entrega ${dateLabel(item.due, { weekday: 'long', day: 'numeric', month: 'short' })}${item.estimate ? ` · unas ${durationLabel(item.estimate)}` : ''}`
+    : eventSchedule({ ...item, source: 'mail' });
+  // A change email can only move its event. Any other email can become an event or a task; Axel marks its suggestion.
+  const buttons = change
+    ? `<button class="primary" data-mail="${item.id}">Revisar cambio</button>`
+    : `<button class="${suggestTask ? 'outline' : 'primary'}" data-mail="${item.id}">${icon('calendar-days', 15)} Crear evento</button>
+       <button class="${suggestTask ? 'primary' : 'outline'}" data-mail-task="${item.id}">${icon('list-checks', 15)} Crear tarea</button>`;
   return `<article class="mail-card${change && available ? ' mail-change' : ''}">
     <div class="mail-icon ${item.calendar}">${icon(calendarOf(item.calendar).icon, 21)}</div>
     <div class="mail-content"><div class="mail-meta"><strong>${item.sender}</strong><span>${item.time}</span></div>
       <h3>${item.title}</h3><p>${item.text}</p>
       <div class="mail-actions">
         <span class="mail-date">${icon(applied ? 'circle-check' : 'calendar-days', 16)}
-          ${applied ? status : available ? eventSchedule({ ...item, source: 'mail' }) : 'Evento original no disponible'}
+          ${applied ? status : available ? preview : 'Evento original no disponible'}
         </span>
-        ${available ? `<button class="${change ? 'primary' : 'outline'}" data-mail="${item.id}">${action}</button>` : ''}
+        ${available ? `<span class="mail-buttons">${buttons}</span>` : ''}
       </div>
     </div>
   </article>`;
@@ -174,7 +189,7 @@ function inbox() {
     Number(Boolean(b.targetId)) - Number(Boolean(a.targetId)) || priorities[b.calendar] - priorities[a.calendar]);
   const needingAction = ordered.filter(mailNeedsAction);
   const otherMail = ordered.filter(item => !mailNeedsAction(item));
-  return `<main class="main inbox"><div class="section-head"><div><h1>Correo</h1><p>Revisa las propuestas y los cambios de horario de tus correos de prueba.</p></div></div>
+  return `<main class="main inbox"><div class="section-head"><div><h1>Correo</h1><p>Convierte tus correos en eventos o tareas. Axel propone y tú decides.</p></div></div>
     <section class="inbox-section" aria-labelledby="mail-action-heading">
       <h2 id="mail-action-heading">Requieren acción <span class="nav-count">${needingAction.length}</span></h2>
       <div class="mail-list">${needingAction.map(mailCard).join('') || '<p class="mail-empty">Estás al día.</p>'}</div>
@@ -183,6 +198,143 @@ function inbox() {
       <h2 id="mail-other-heading">Otros correos</h2><div class="mail-list">${otherMail.map(mailCard).join('')}</div>
     </section>` : ''}
   </main>`;
+}
+const pendingTasks = () => openTasks(tasks);
+const slotLabel = (slot: { date: string; start: number; end: number }) =>
+  `${cap(dateLabel(slot.date, { weekday: 'long', day: 'numeric', month: 'short' }))} · ${clock(slot.start)} – ${clock(slot.end)}`;
+const activeAlerts = () => computeAlerts(tasks, events, mail.filter(mailNeedsAction)
+  .map(item => ({ id: item.id, sender: item.sender, title: item.title, change: Boolean(item.targetId) })))
+  .filter(alert => !dismissedAlerts.includes(alert.id));
+function alertsPanel() {
+  const list = activeAlerts();
+  return `<div class="alerts-panel" role="region" aria-label="Avisos">
+    <div class="alerts-head"><strong>Avisos</strong>${list.length ? '<button class="text-btn" data-action="dismiss-alerts">Descartar todos</button>' : ''}</div>
+    ${list.map(alert => `<div class="alert-item ${alert.level}"><span class="alert-dot" aria-hidden="true"></span>
+      <p>${escape(alert.text)}</p>
+      <div class="alert-actions"><button class="outline" data-alert-go="${escape(alert.id)}">${alert.action}</button>
+        <button class="icon-btn" data-alert-dismiss="${escape(alert.id)}" title="Descartar" aria-label="Descartar aviso">${icon('x', 14)}</button></div>
+    </div>`).join('') || '<p class="alerts-empty">No tienes avisos. Todo en orden.</p>'}
+  </div>`;
+}
+function bell() {
+  const important = activeAlerts().filter(alert => alert.level !== 'info').length;
+  return `<div class="alerts-wrap"><button class="outline bell" data-action="alerts" aria-expanded="${alertsOpen}" aria-label="Avisos${important ? `, ${important} importantes` : ''}">${icon('bell', 17)}${important ? `<span class="bell-count">${important}</span>` : ''}</button>
+    ${alertsOpen ? alertsPanel() : ''}</div>`;
+}
+function recommend(taskId?: string) {
+  const recommendations = recommendSessions(tasks, events, demoDay, taskId ? Infinity : 1);
+  const rec = taskId ? recommendations.find(item => item.task.id === taskId) : recommendations[0];
+  pending = undefined;
+  if (!rec) {
+    reply(taskId ? 'Ya no encuentro un hueco libre para esa tarea antes de su entrega.' : 'No tienes tareas con fecha límite sin tiempo reservado. ¡Vas al día!');
+    return;
+  }
+  messages.push({ type: 'assistant', text: `Te propongo trabajar en «${rec.task.title}» el ${slotLabel(rec).toLowerCase()}. ${rec.reason}` });
+  showProposal({ title: rec.task.title, calendar: rec.task.calendar, date: rec.date, start: rec.start, end: rec.end, source: 'axel', taskId: rec.task.id });
+}
+function recommendations() {
+  const list = recommendSessions(tasks, events);
+  if (!list.length) return '';
+  return `<section class="recommendations" aria-labelledby="rec-heading">
+    <h2 id="rec-heading">${icon('sparkles', 17)} Axel te recomienda</h2>
+    <div class="rec-list">${list.map(rec => `<article class="rec-card ${rec.task.calendar}">
+      <div class="rec-text"><strong>${escape(rec.task.title)}</strong>
+        <span class="rec-slot">${icon('calendar-days', 14)} ${slotLabel(rec)}</span>
+        <p>${escape(rec.reason)}</p></div>
+      <button class="outline" data-recommend="${rec.task.id}">Reservar</button>
+    </article>`).join('')}</div>
+  </section>`;
+}
+function taskMeta(task: TaskNode) {
+  const parts: string[] = [];
+  const { done, total } = progress(tasks, task.id);
+  const hasChildren = childrenOf(tasks, task.id).length > 0;
+  if (hasChildren && total) parts.push(`<span class="task-progress" title="${done} de ${total} completadas">${done}/${total}</span>`);
+  if (task.kind === 'task' && task.due && !task.done) {
+    const days = daysUntil(task.due);
+    parts.push(`<span class="task-due ${days < 0 ? 'late' : days <= 2 ? 'soon' : ''}">${dueLabel(task.due)}</span>`);
+  }
+  return parts.join('');
+}
+function taskTree(parentId: string | undefined, calendar: CalendarId): string {
+  const items = childrenOf(tasks, parentId).filter(task => task.calendar === calendar && (showDone || !task.done)).sort(sortTasks);
+  if (!items.length) return '';
+  return `<ul class="task-tree">${items.map(task => {
+    const kids = childrenOf(tasks, task.id).filter(child => showDone || !child.done);
+    const open = !task.collapsed;
+    const label = escape(task.title);
+    return `<li class="task-node ${task.kind}${task.done ? ' done' : ''}">
+      <div class="task-row">
+        ${kids.length ? `<button class="task-toggle${open ? ' open' : ''}" data-task-toggle="${task.id}" aria-label="${open ? 'Contraer' : 'Desplegar'} ${label}" aria-expanded="${open}">${icon('chevron-right', 15)}</button>` : '<span class="task-toggle-spacer"></span>'}
+        ${task.kind === 'task'
+          ? `<label class="task-check"><input type="checkbox" data-task-done="${task.id}" ${task.done ? 'checked' : ''}><span class="sr-only">Completar ${label}</span><span class="task-box">${icon('check', 12)}</span></label>`
+          : `<span class="task-folder">${icon('folder', 16)}</span>`}
+        <span class="task-title">${label}</span>
+        <span class="task-meta">${taskMeta(task)}</span>
+        <span class="task-actions">
+          <button class="icon-btn" data-task-add="${task.id}" title="Añadir dentro" aria-label="Añadir dentro de ${label}">${icon('plus', 15)}</button>
+          <button class="icon-btn" data-task-edit="${task.id}" title="Editar" aria-label="Editar ${label}">${icon('pencil', 15)}</button>
+        </span>
+      </div>
+      ${open ? taskTree(task.id, calendar) : ''}
+    </li>`;
+  }).join('')}</ul>`;
+}
+function tasksPage() {
+  const shown = calendars.filter(calendar => visible.has(calendar.id));
+  return `<main class="main tasks"><div class="section-head"><div><h1>Tareas</h1><p>Organiza entregas y pendientes por asignatura, con subtareas dentro de cada una.</p></div>
+      <button class="primary new-event" data-action="new-task">${icon('plus', 18)} Nuevo</button></div>
+    ${recommendations()}
+    <label class="hide-done"><input type="checkbox" name="show-done" ${showDone ? 'checked' : ''}> Mostrar completadas</label>
+    ${shown.map(calendar => {
+      const tree = taskTree(undefined, calendar.id);
+      const open = pendingTasks().filter(task => task.calendar === calendar.id).length;
+      return `<section class="task-section ${calendar.id}" aria-labelledby="tasks-${calendar.id}">
+        <h2 id="tasks-${calendar.id}"><span class="dot"></span>${calendar.name}<span class="nav-count">${plural(open, 'pendiente', 'pendientes')}</span></h2>
+        ${tree || '<p class="mail-empty">No hay nada aquí todavía.</p>'}
+      </section>`;
+    }).join('') || '<p class="mail-empty">Activa algún calendario en la barra lateral para ver sus tareas.</p>'}
+  </main>`;
+}
+function openTask(task: Partial<TaskNode> & { kind: TaskKind }, note = '') {
+  const editing = Boolean(task.id);
+  const parents = possibleParents(tasks, task.id).sort((a, b) =>
+    a.calendar.localeCompare(b.calendar) || taskPath(tasks, a.id).localeCompare(taskPath(tasks, b.id), 'es'));
+  const calendar = task.calendar ?? 'uni';
+  const inside = descendantIds(tasks, task.id ?? '').length;
+  const noun = task.kind === 'group' ? 'grupo' : 'tarea';
+  // New items choose their type here; an existing item keeps it.
+  const chooseKind = !editing && !task.mailId;
+  const taskFields = !editing || task.kind === 'task';
+  dialog.innerHTML = `${dialogHeader(editing ? `Editar ${noun}` : task.mailId ? 'Nueva tarea desde un correo' : task.parentId ? 'Añadir dentro' : 'Nuevo')}
+    ${note ? `<p class="task-note">${icon('sparkles', 15)} ${escape(note)}</p>` : ''}
+    <form id="task-form" ${editing ? `data-id="${task.id}"` : ''}>
+      ${chooseKind ? `<div class="kind-switch" role="radiogroup" aria-label="Tipo">
+        <label><input type="radio" name="kind" value="task" ${task.kind === 'task' ? 'checked' : ''}>${icon('list-checks', 16)} Tarea</label>
+        <label><input type="radio" name="kind" value="group" ${task.kind === 'group' ? 'checked' : ''}>${icon('folder', 16)} Grupo</label>
+      </div>
+      <p class="group-only kind-hint">Un grupo es una asignatura, un tema o un proyecto. Puede contener tareas y otros grupos, y se pliega como un toggle.</p>`
+      : `<input type="hidden" name="kind" value="${task.kind}">`}
+      ${task.mailId && !editing ? `<input type="hidden" name="mail-id" value="${task.mailId}">` : ''}
+      <label>Título<input name="title" required maxlength="80" value="${escape(task.title ?? '')}" placeholder="${chooseKind ? 'Ej.: Práctica 3 o Bases de datos' : task.kind === 'group' ? 'Bases de datos' : 'Entregar la práctica 3'}"></label>
+      ${taskFields ? `<label class="task-only">Fecha límite<input type="date" name="due" value="${task.due ?? ''}"></label>` : ''}
+      <label>Dentro de<select name="task-parent"><option value="">Nada (nivel superior)</option>
+        ${parents.map(parent => `<option value="${parent.id}" ${parent.id === task.parentId ? 'selected' : ''}>${calendarOf(parent.calendar).name} › ${escape(taskPath(tasks, parent.id))}</option>`).join('')}
+      </select></label>
+      <details class="event-options"><summary>Más opciones</summary><div>
+        <label>Calendario<select name="calendar" ${task.parentId ? 'disabled' : ''}>${calendars.map(item => `<option value="${item.id}" ${item.id === calendar ? 'selected' : ''}>${item.name}</option>`).join('')}</select></label>
+        ${taskFields ? `<div class="form-row task-only"><label>Tiempo estimado (h)<input type="number" name="estimate" min="0.25" max="40" step="any" value="${task.estimate ? task.estimate / 60 : ''}" placeholder="2"></label>
+        <label>Prioridad<select name="priority"><option value="">Normal</option>
+          ${([3, 1] as const).map(rank => `<option value="${rank}" ${task.priority === rank ? 'selected' : ''}>${priorityLabels[rank]}</option>`).join('')}</select></label></div>` : ''}
+      </div></details>
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        ${editing ? `<button class="danger outline" type="button" data-action="delete-task" data-id="${task.id}">Eliminar${inside ? ` (y ${plural(inside, 'elemento', 'elementos')} dentro)` : ''}</button>` : '<button class="outline" type="button" data-action="close-dialog">Cancelar</button>'}
+        <button class="primary">${editing ? 'Guardar' : 'Crear'}</button>
+      </div>
+    </form>`;
+  dialog.showModal();
+  dialog.querySelector<HTMLInputElement>('input[name="title"]')?.focus();
 }
 function proposal() {
   if (!pending) return '';
@@ -236,7 +388,7 @@ function axel() {
     <div class="conversation">
       <div class="assistant-welcome">${robot()}<div class="welcome-sparkle">${icon('sparkles', 19)}</div></div>
       <div class="bubble assistant greeting"><strong>¡Hola, Rafa!</strong><p>Dime qué quieres agendar, qué día y a qué hora.</p></div>
-      <div class="quick-prompts"><span>Prueba con</span>${examples.map((example, i) => `<button data-example="${i}">${icon(i === 1 || i === 3 ? 'briefcase-business' : 'book-open', 15)} ${example}</button>`).join('')}</div>
+      <div class="quick-prompts"><span>Prueba con</span>${examples.map((example, i) => `<button data-example="${i}">${icon(i === 0 ? 'list-checks' : i === 2 || i === 4 ? 'briefcase-business' : 'book-open', 15)} ${example}</button>`).join('')}</div>
       ${messages.map(message => `<div class="bubble ${message.type}">${escape(message.text)}</div>`).join('')}
       ${eventChoices()}
       ${proposal()}
@@ -248,8 +400,8 @@ function render() {
   const previousSchedule = root.querySelector('.schedule-scroll');
   const previousChat = root.querySelector('.conversation');
   root.innerHTML = `<header class="topbar"><button class="brand" data-action="agenda" aria-label="Axis, ir a agenda"><img src="${import.meta.env.BASE_URL}axis-logo.png" alt="Axis"></button>
-    <div class="top-actions"><span class="today-label">${icon('calendar-days', 16)} ${cap(dateLabel(demoDay, { weekday: 'long', day: 'numeric', month: 'long' }))}</span><button class="outline axel-toggle" data-action="toggle-axel" aria-pressed="${accentPanel}">${icon('sparkles', 16)} Axel</button></div>
-    </header><div class="workspace ${accentPanel ? '' : 'without-axel'}">${sidebar()}${page === 'agenda' ? agenda() : inbox()}${accentPanel ? axel() : ''}</div>`;
+    <div class="top-actions"><span class="today-label">${icon('calendar-days', 16)} ${cap(dateLabel(demoDay, { weekday: 'long', day: 'numeric', month: 'long' }))}</span>${bell()}<button class="outline axel-toggle" data-action="toggle-axel" aria-pressed="${accentPanel}">${icon('sparkles', 16)} Axel</button></div>
+    </header><div class="workspace ${accentPanel ? '' : 'without-axel'}">${sidebar()}${page === 'agenda' ? agenda() : page === 'inbox' ? inbox() : tasksPage()}${accentPanel ? axel() : ''}</div>`;
   const schedule = root.querySelector('.schedule-scroll');
   if (schedule && previousSchedule) {
     schedule.scrollLeft = previousSchedule.scrollLeft;
@@ -281,7 +433,7 @@ function proposeMove(event: Event, request: NonNullable<ReturnType<typeof parseA
     reply(`«${event.title}» tiene el horario bloqueado. Puedes desbloquearlo desde su detalle.`);
     return;
   }
-  const { date = event.date, start, end = start + event.end - event.start } = request;
+  const { date = event.date, start = event.start, end = start + event.end - event.start } = request;
   if (end > dayEnd) {
     reply('El evento terminaría después de las 22:00. Prueba con una hora anterior o indica la hora de fin.');
     return;
@@ -292,11 +444,15 @@ function sendMessage(message: string) {
   if (!message.trim()) return;
   messages.push({ type: 'user', text: message.trim() });
   moveSelection = undefined;
+  if (/^[¿\s]*(?:qu[eé]\s+(?:hago|deber[ií]a\s+hacer|tengo\s+que\s+hacer)|recomi[eé]ndame|organ[ií]zame)/iu.test(message)) {
+    recommend();
+    return;
+  }
   const move = parseAxelMove(message, selected);
   if (move !== undefined) {
     pending = undefined;
     if (!move) {
-      reply('Prueba con «Mueve la reunión de prácticas al viernes a las 12:00» o «Mueve la reunión de prácticas del jueves a las 16:00».');
+      reply('Prueba con «Mueve la reunión de prácticas al viernes a las 12:00», «Mueve la reunión de prácticas del jueves a las 16:00» o «Cámbiame la reunión de prácticas al viernes» (mantiene la hora).');
       return;
     }
     const matching = findEventsToMove(events, move.title, move.fromDate);
@@ -322,7 +478,7 @@ function confirmProposal(acceptOverlap = false) {
   if (!pending) return;
   const { targetId, overlapWith, ...draft } = pending;
   const original = events.find(event => event.id === targetId);
-  if (draft.mailId && (resolvedChanges.includes(draft.mailId) || events.some(event => event.mailId === draft.mailId))) {
+  if (draft.mailId && (resolvedChanges.includes(draft.mailId) || events.some(event => event.mailId === draft.mailId) || tasks.some(task => task.mailId === draft.mailId))) {
     pending = undefined;
     render();
     return;
@@ -464,7 +620,21 @@ function proposeResolution(firstId: string, secondId: string) {
 function navigate(action: string, button: HTMLButtonElement) {
   const restoreFocus = button.matches(':focus-visible');
   switch (action) {
-    case 'agenda': case 'inbox': page = action; break;
+    case 'agenda': case 'inbox': case 'tasks': page = action; break;
+    case 'new-task': openTask({ kind: 'task' }); return;
+    case 'alerts': alertsOpen = !alertsOpen; break;
+    case 'dismiss-alerts':
+      dismissedAlerts = [...new Set([...dismissedAlerts, ...activeAlerts().map(alert => alert.id)])];
+      save();
+      break;
+    case 'delete-task': {
+      const node = tasks.find(task => task.id === button.dataset.id);
+      tasks = removeTask(tasks, button.dataset.id ?? '');
+      dialog.close();
+      save();
+      notify(node?.kind === 'group' ? 'Grupo eliminado' : 'Tarea eliminada');
+      break;
+    }
     case 'previous': case 'next': selected = addDays(selected, (action === 'next' ? 1 : -1) * (view === 'week' ? 7 : 1)); break;
     case 'today': selected = demoDay; break;
     case 'week': case 'day': view = action; break;
@@ -512,6 +682,10 @@ function navigate(action: string, button: HTMLButtonElement) {
 }
 document.addEventListener('click', event => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
+  if (alertsOpen && !(event.target as HTMLElement).closest('.alerts-wrap')) {
+    alertsOpen = false;
+    render();
+  }
   if (!button) return;
   const data = button.dataset;
   if (data.action) navigate(data.action, button);
@@ -521,6 +695,40 @@ document.addEventListener('click', event => {
   } else if (data.resolvePair) {
     const [first, second] = data.resolvePair.split(',');
     proposeResolution(first, second);
+  } else if (data.taskToggle) {
+    tasks = tasks.map(task => task.id === data.taskToggle ? { ...task, collapsed: !task.collapsed } : task);
+    save();
+    render();
+    root.querySelector<HTMLButtonElement>(`[data-task-toggle="${data.taskToggle}"]`)?.focus();
+  } else if (data.alertGo) {
+    const alert = activeAlerts().find(item => item.id === data.alertGo);
+    alertsOpen = false;
+    if (!alert) { render(); return; }
+    page = alert.target.page;
+    if (alert.target.date) selected = alert.target.date;
+    render();
+    if (alert.target.eventId) openOverlaps(alert.target.eventId);
+    if (alert.target.taskId) recommend(alert.target.taskId);
+  } else if (data.alertDismiss) {
+    dismissedAlerts = [...dismissedAlerts, data.alertDismiss];
+    save();
+    render();
+    root.querySelector<HTMLButtonElement>('[data-alert-go], [data-action="alerts"]')?.focus();
+  } else if (data.recommend) {
+    recommend(data.recommend);
+  } else if (data.mailTask) {
+    const item = mail.find(message => message.id === data.mailTask);
+    if (!item || !mailNeedsAction(item) || item.targetId) return;
+    const group = tasks.find(task => task.id === item.groupId);
+    openTask({ kind: 'task', title: item.title, calendar: group?.calendar ?? item.calendar, parentId: group?.id,
+      due: item.due ?? item.date, estimate: item.estimate ?? item.end - item.start, mailId: item.id },
+      `Axel ha preparado esta tarea a partir del correo de ${item.sender}. Revísala antes de guardarla.`);
+  } else if (data.taskAdd) {
+    const parent = tasks.find(task => task.id === data.taskAdd);
+    openTask({ kind: 'task', parentId: data.taskAdd, calendar: parent?.calendar });
+  } else if (data.taskEdit) {
+    const node = tasks.find(task => task.id === data.taskEdit);
+    if (node) openTask(node);
   } else if (data.event) openEvent(data.event);
   else if (data.example !== undefined) sendMessage(examples[Number(data.example)]);
   else if (data.slot) {
@@ -543,6 +751,30 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('change', event => {
   const input = event.target as HTMLInputElement;
+  if (input.dataset.taskDone) {
+    const id = input.dataset.taskDone;
+    tasks = setDone(tasks, id, input.checked);
+    save();
+    render();
+    root.querySelector<HTMLInputElement>(`[data-task-done="${id}"]`)?.focus();
+    return;
+  }
+  if (input.name === 'show-done') {
+    showDone = input.checked;
+    render();
+    root.querySelector<HTMLInputElement>('input[name="show-done"]')?.focus();
+    return;
+  }
+  if (input.name === 'task-parent') {
+    // A nested node lives in its parent's calendar.
+    const parent = tasks.find(task => task.id === input.value);
+    const calendarSelect = input.form?.elements.namedItem('calendar') as HTMLSelectElement | null;
+    if (calendarSelect) {
+      if (parent) calendarSelect.value = parent.calendar;
+      calendarSelect.disabled = Boolean(parent);
+    }
+    return;
+  }
   const calendar = input.dataset.calendar as CalendarId | undefined;
   if (!calendar) return;
   if (input.checked) visible.add(calendar);
@@ -567,6 +799,36 @@ document.addEventListener('submit', event => {
     dialog.close();
     render();
     notify('Prioridades guardadas');
+  } else if (form.id === 'task-form') {
+    const title = String(data.get('title')).trim();
+    if (!title) {
+      form.querySelector('.form-error')!.textContent = 'Escribe un título.';
+      return;
+    }
+    const parentId = String(data.get('task-parent') || '') || undefined;
+    const parent = tasks.find(task => task.id === parentId);
+    const kind = data.get('kind') === 'group' ? 'group' : 'task';
+    const hoursText = String(data.get('estimate') || '');
+    const rank = Number(data.get('priority'));
+    const fields = {
+      title, kind, parentId, calendar: parent?.calendar ?? (data.get('calendar') as CalendarId),
+      due: kind === 'task' ? String(data.get('due') || '') || undefined : undefined,
+      estimate: kind === 'task' && hoursText ? Math.round(Number(hoursText) * 60) || undefined : undefined,
+      priority: kind === 'task' && (rank === 1 || rank === 2 || rank === 3) ? rank : undefined,
+    } satisfies Partial<TaskNode>;
+    const mailId = String(data.get('mail-id') || '') || undefined;
+    const id = form.dataset.id;
+    if (id) tasks = updateTask(tasks, id, fields);
+    else {
+      tasks = [...tasks, { ...fields, mailId, id: crypto.randomUUID() }];
+      if (parent?.collapsed) tasks = updateTask(tasks, parent.id, { collapsed: false });
+    }
+    save();
+    dialog.close();
+    page = 'tasks';
+    visible.add(fields.calendar);
+    render();
+    notify(id ? 'Cambios guardados' : kind === 'group' ? 'Grupo creado' : 'Tarea creada');
   } else if (form.id === 'event-settings') {
     events = events.map(item => item.id === form.dataset.id ? { ...item, ...readEventSettings(data) } : item);
     save();
@@ -599,3 +861,13 @@ document.addEventListener('submit', event => {
   }
 });
 render();
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && alertsOpen) {
+    alertsOpen = false;
+    render();
+    root.querySelector<HTMLButtonElement>('[data-action="alerts"]')?.focus();
+  }
+});
+// Surface the most urgent alert on arrival, so important things are not missed.
+const urgent = activeAlerts().filter(alert => alert.level === 'high');
+if (urgent.length) notify(`${plural(urgent.length, 'aviso importante', 'avisos importantes')}. ${urgent[0].text}`);
