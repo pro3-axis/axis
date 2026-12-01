@@ -337,3 +337,10 @@ dialog .kind-switch label:has(input:checked) { background: white; color: var(--v
 dialog p.kind-hint { margin: 0; font-size: 13px; }
 #task-form:has(input[name="kind"][value="group"]:checked) .task-only { display: none; }
 #task-form:not(:has(input[name="kind"][value="group"]:checked)) .group-only { display: none; }
+
+/* Task hierarchy: partial check state and direct title expansion. */
+.task-check input:indeterminate ~ .task-box { background: var(--cal); }
+.task-check input:indeterminate ~ .task-box::after { content: ''; width: 9px; height: 2px; border-radius: 2px; background: white; }
+.task-title-toggle { background: none; border: 0; padding: 0; text-align: left; color: inherit; cursor: pointer; }
+.task-title-toggle:hover { text-decoration: underline; }
+.task-meta .task-planning { white-space: normal; color: var(--muted); line-height: 1.35; }

@@ -1,5 +1,5 @@
-import { addDays, dateLabel, demoDay, fromKey } from './domain';
-import type { CalendarId, Event, Priority } from './domain';
+import { addDays, currentTime, demoDay, fromKey, todayKey } from './domain';
+import type { CalendarId, Event, Priority, TimeReference } from './domain';
 
 // Any node can contain other nodes ("toggles inside toggles"):
 // a group is a subject, topic or folder; a task can be checked off and may have subtasks.
@@ -33,37 +33,38 @@ export function ancestors(tasks: TaskNode[], id: string): TaskNode[] {
 export const taskPath = (tasks: TaskNode[], id: string) =>
   [...ancestors(tasks, id), tasks.find(task => task.id === id)].filter(Boolean).map(task => task!.title).join(' › ');
 
-/** Done / total over the checkable leaves below a node (or the node itself if it is a leaf task). */
+/** Checkable leaves, including through intermediate groups. */
+function taskLeaves(tasks: TaskNode[], id: string) {
+  const below = new Set([id, ...descendantIds(tasks, id)]);
+  return tasks.filter(task => below.has(task.id) && task.kind === 'task'
+    && !descendantIds(tasks, task.id).some(childId => tasks.some(child => child.id === childId && child.kind === 'task')));
+}
 export function progress(tasks: TaskNode[], id: string) {
-  const below = descendantIds(tasks, id);
-  const leaves = tasks.filter(task => task.kind === 'task' && (below.length ? below.includes(task.id) : task.id === id)
-    && !childrenOf(tasks, task.id).some(child => child.kind === 'task'));
+  const leaves = taskLeaves(tasks, id);
   return { done: leaves.filter(task => task.done).length, total: leaves.length };
 }
-
-/** Checking a task checks its subtasks; a parent task is done exactly when all its subtasks are. */
+export function reconcileTasks(tasks: TaskNode[]): TaskNode[] {
+  return tasks.map(task => {
+    if (task.kind !== 'task') return task;
+    const leaves = taskLeaves(tasks, task.id);
+    return leaves.some(leaf => leaf.id !== task.id)
+      ? { ...task, done: leaves.every(leaf => Boolean(leaf.done)) } : task;
+  });
+}
 export function setDone(tasks: TaskNode[], id: string, done: boolean): TaskNode[] {
   const affected = new Set([id, ...descendantIds(tasks, id)]);
-  let next = tasks.map(task => affected.has(task.id) && task.kind === 'task' ? { ...task, done } : task);
-  for (const parent of ancestors(next, id).reverse()) {
-    if (parent.kind !== 'task') continue;
-    const subtasks = childrenOf(next, parent.id).filter(child => child.kind === 'task');
-    const allDone = subtasks.length > 0 && subtasks.every(child => child.done);
-    next = next.map(task => task.id === parent.id ? { ...task, done: allDone } : task);
-  }
-  return next;
+  return reconcileTasks(tasks.map(task => affected.has(task.id) && task.kind === 'task' ? { ...task, done } : task));
 }
-
 export function removeTask(tasks: TaskNode[], id: string) {
   const gone = new Set([id, ...descendantIds(tasks, id)]);
-  return tasks.filter(task => !gone.has(task.id));
+  return reconcileTasks(tasks.filter(task => !gone.has(task.id)));
 }
 
 /** Moving a node also moves its whole subtree to the parent's calendar. */
 export function updateTask(tasks: TaskNode[], id: string, changes: Partial<TaskNode>) {
   const subtree = new Set([id, ...descendantIds(tasks, id)]);
-  return tasks.map(task => task.id === id ? { ...task, ...changes }
-    : changes.calendar && subtree.has(task.id) ? { ...task, calendar: changes.calendar } : task);
+  return reconcileTasks(tasks.map(task => task.id === id ? { ...task, ...changes }
+    : changes.calendar && subtree.has(task.id) ? { ...task, calendar: changes.calendar } : task));
 }
 
 /** Nodes that may contain `id`: anything except itself and its own descendants. */
@@ -72,10 +73,10 @@ export function possibleParents(tasks: TaskNode[], id?: string) {
   return tasks.filter(task => !excluded.has(task.id));
 }
 
-export const daysUntil = (due: string, today = demoDay) =>
+export const daysUntil = (due: string, today = todayKey()) =>
   Math.round((fromKey(due).getTime() - fromKey(today).getTime()) / 86_400_000);
 
-export function dueLabel(due: string, today = demoDay) {
+export function dueLabel(due: string, today = todayKey()) {
   const days = daysUntil(due, today);
   if (days < 0) return days === -1 ? 'Venció ayer' : `Venció hace ${-days} días`;
   if (days === 0) return 'Vence hoy';
@@ -93,27 +94,45 @@ export function sortTasks(a: TaskNode, b: TaskNode) {
 
 /** Real tasks (not subtasks) that are still open. */
 export const openTasks = (tasks: TaskNode[]) => tasks.filter(task => task.kind === 'task' && !task.done
-  && tasks.find(parent => parent.id === task.parentId)?.kind !== 'task');
+  && !ancestors(tasks, task.id).some(parent => parent.kind === 'task'));
 
 export const durationLabel = (mins: number) => mins >= 60 ? `${+(mins / 60).toFixed(1)} h`.replace('.', ',') : `${mins} min`;
 
-/** Work sessions already booked in the agenda for a task, from today on. */
-export const bookedSessions = (events: Event[], taskId: string, today = demoDay) =>
-  events.filter(event => event.taskId === taskId && event.date >= today).sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
-
-/** Estimated minutes left, discounting finished subtasks. */
+/** Future work sessions; historical bookings are not proof that work was completed. */
+export const bookedSessions = (events: Event[], taskId: string, now = currentTime()) =>
+  events.filter(event => event.taskId === taskId && (event.date > now.date || (event.date === now.date && event.end > now.minute)))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
 export function remainingMinutes(tasks: TaskNode[], task: TaskNode) {
+  if (task.done) return 0;
+  const leaves = taskLeaves(tasks, task.id);
+  if (leaves.length && leaves.every(leaf => leaf.estimate !== undefined)) {
+    return leaves.reduce((sum, leaf) => sum + (leaf.done ? 0 : leaf.estimate!), 0);
+  }
   const estimate = task.estimate ?? 60;
   const { done, total } = progress(tasks, task.id);
-  const left = childrenOf(tasks, task.id).length && total ? estimate * (1 - done / total) : estimate;
-  return Math.max(15, Math.ceil(left / 15) * 15);
+  return Math.max(0, Math.ceil(estimate * (total ? 1 - done / total : 1)));
 }
-
-/** Higher means "do it sooner": overdue first, then hours of work per day left, then priority. */
-export function urgency(tasks: TaskNode[], task: TaskNode, today = demoDay) {
+/** A task that is already overdue can still be planned today. */
+export function planningDeadline(task: TaskNode, today = todayKey()) {
+  return task.due && (task.due < today ? today : task.due);
+}
+export function taskPlanning(tasks: TaskNode[], events: Event[], task: TaskNode, now = currentTime()) {
+  const remaining = remainingMinutes(tasks, task);
+  const deadline = planningDeadline(task, now.date);
+  const intervals = bookedSessions(events, task.id, now).filter(event => !deadline || event.date <= deadline);
+  let reserved = 0, date = '', end = 0;
+  for (const event of intervals) {
+    if (event.date !== date) { date = event.date; end = 0; }
+    const start = Math.max(event.start, end, event.date === now.date ? now.minute : 0);
+    reserved += Math.max(0, event.end - start);
+    end = Math.max(end, event.end);
+  }
+  return { remaining, reserved, unreserved: Math.max(0, remaining - reserved) };
+}
+export function urgency(tasks: TaskNode[], task: TaskNode, today = todayKey(), events: Event[] = [], now: TimeReference = { date: today, minute: 0 }) {
   if (!task.due) return 0;
   const days = daysUntil(task.due, today);
-  const hoursPerDay = remainingMinutes(tasks, task) / 60 / Math.max(days + 1, 1);
+  const hoursPerDay = taskPlanning(tasks, events, task, now).unreserved / 60 / Math.max(days + 1, 1);
   return (days < 0 ? 100 : 0) + hoursPerDay * 10 + (task.priority ?? 2);
 }
 
@@ -123,37 +142,34 @@ const studyStart = 9 * 60;
 const studyEnd = 21 * 60;
 const maxSession = 120;
 
-function freeSlot(busy: Busy[], from: string, to: string, length: number) {
-  for (let date = from; date <= to; date = addDays(date, 1)) {
-    for (let start = studyStart; start + length <= studyEnd; start += 15) {
+function freeSlot(busy: Busy[], now: TimeReference, to: string, length: number) {
+  for (let date = now.date; date <= to; date = addDays(date, 1)) {
+    const first = Math.ceil(Math.max(studyStart, date === now.date ? now.minute : studyStart) / 15) * 15;
+    for (let start = first; start + length <= studyEnd; start += 15) {
       const end = start + length;
       if (!busy.some(item => item.date === date && item.start < end && start < item.end)) return { date, start, end };
     }
   }
 }
-
-/**
- * Proposes one work session for each of the most urgent open tasks that have a deadline and no session booked yet.
- * A session is at most 2 h, falls between 09:00 and 21:00 before the deadline, and never overlaps the agenda
- * or another proposed session.
- */
-export function recommendSessions(tasks: TaskNode[], events: Event[], today = demoDay, limit = 3): Recommendation[] {
+export function recommendSessions(tasks: TaskNode[], events: Event[], now = currentTime(), limit = 3): Recommendation[] {
   const busy: Busy[] = [...events];
   const result: Recommendation[] = [];
   const candidates = openTasks(tasks)
-    .filter(task => task.due && !bookedSessions(events, task.id, today).length)
-    .sort((a, b) => urgency(tasks, b, today) - urgency(tasks, a, today));
+    .filter(task => task.due && taskPlanning(tasks, events, task, now).unreserved > 0)
+    .sort((a, b) => urgency(tasks, b, now.date, events, now) - urgency(tasks, a, now.date, events, now));
   for (const task of candidates) {
     if (result.length >= limit) break;
-    const remaining = remainingMinutes(tasks, task);
-    const length = Math.min(remaining, maxSession);
-    const last = task.due! < today ? today : task.due!;
-    const slot = freeSlot(busy, today, last, length);
+    const { remaining, unreserved } = taskPlanning(tasks, events, task, now);
+    const length = Math.min(unreserved, maxSession);
+    const last = planningDeadline(task, now.date)!;
+    let slot = freeSlot(busy, now, last, length);
+    for (let smaller = Math.floor((length - 1) / 15) * 15; !slot && smaller >= 15; smaller -= 15) {
+      slot = freeSlot(busy, now, last, smaller);
+    }
     if (!slot) continue;
     busy.push(slot);
-    const days = daysUntil(task.due!, today);
-    const when = days < 0 ? dueLabel(task.due!, today) : `${dueLabel(task.due!, today)} (${dateLabel(task.due!, { weekday: 'long', day: 'numeric' })})`;
-    const reason = `${when}. Te quedan unas ${durationLabel(remaining)}${length < remaining ? `; empieza con una sesión de ${durationLabel(length)}` : ''}.`;
+    const when = dueLabel(task.due!, now.date);
+    const reason = `${when}. Quedan ${durationLabel(remaining)} de trabajo, ${durationLabel(unreserved)} sin reservar.`;
     result.push({ task, ...slot, remaining, reason });
   }
   return result;

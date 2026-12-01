@@ -14,7 +14,7 @@ export const calendars = [
   { id: 'work', name: 'Prácticas', icon: 'briefcase-business' },
   { id: 'personal', name: 'Personal', icon: 'heart' },
 ] as const;
-export const demoDay = '2026-11-25';
+
 export const dayStart = 8 * 60;
 export const dayEnd = 22 * 60;
 export const defaultPriorities: Record<CalendarId, Priority> = { uni: 3, work: 2, personal: 1 };
@@ -23,6 +23,26 @@ export function dateKey(date: Date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map(part => String(part).padStart(2, '0')).join('-');
 }
+export const todayKey = (now = new Date()) => dateKey(now);
+export function currentTime(now = new Date()) {
+  return { date: todayKey(now), minute: now.getHours() * 60 + now.getMinutes() + Number(now.getSeconds() > 0 || now.getMilliseconds() > 0) };
+}
+export type TimeReference = ReturnType<typeof currentTime>;
+export function isPastStart(draft: Pick<Draft, 'date' | 'start'>, now = currentTime()) {
+  return draft.date < now.date || (draft.date === now.date && draft.start < now.minute);
+}
+// Keep existing demo records stable; a new space starts with relative examples.
+function demoAnchor() {
+  try {
+    const saved = localStorage.getItem('axis-sprint3-v1');
+    if (saved) {
+      const anchor = JSON.parse(saved)?.demoAnchor;
+      return typeof anchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(anchor) ? anchor : '2026-11-25';
+    }
+  } catch { /* Storage is optional. */ }
+  return todayKey();
+}
+export const demoDay = demoAnchor();
 export const fromKey = (key: string) => new Date(key + 'T12:00:00');
 export function addDays(key: string, days: number) {
   const date = fromKey(key);
@@ -44,11 +64,14 @@ export function conflicts(events: Event[], draft: Draft, priorities = defaultPri
   return events.filter(event => overlaps(event, draft))
     .sort((a, b) => eventPriority(b, priorities) - eventPriority(a, priorities) || a.start - b.start);
 }
-export function nextSlot(events: Event[], draft: Draft): Draft | undefined {
+export function nextSlot(events: Event[], draft: Draft, now = currentTime(), latest?: string): Draft | undefined {
   const duration = draft.end - draft.start;
+  if (duration <= 0) return;
+  const base = draft.date < now.date ? now.date : draft.date;
   for (let day = 0; day < 7; day++) {
-    const date = addDays(draft.date, day);
-    const first = day === 0 ? Math.ceil(draft.start / 15) * 15 : dayStart;
+    const date = addDays(base, day);
+    if (latest && date > latest) break;
+    const first = Math.ceil(Math.max(dayStart, date === draft.date ? draft.start : dayStart, date === now.date ? now.minute : dayStart) / 15) * 15;
     for (let start = first; start + duration <= dayEnd; start += 15) {
       const candidate = { ...draft, date, start, end: start + duration };
       if (!events.some(event => overlaps(event, candidate))) return candidate;
@@ -61,18 +84,19 @@ export function overlapPairs(events: Event[]) {
     .map(other => [event, other] as const));
 }
 
-function closestSlot(events: Event[], event: Event) {
+function closestSlot(events: Event[], event: Event, now: TimeReference, latest?: string) {
   const duration = event.end - event.start;
   const lastStart = dayEnd - duration;
   let best: { draft: Event; distance: number } | undefined;
   for (let offset = -6; offset <= 6; offset++) {
     const date = addDays(event.date, offset);
+    if (date < now.date || (latest && date > latest)) continue;
     const occupied = events.filter(other => other.date === date && other.id !== event.id);
     // The nearest free start is either the original start or at the edge of a busy interval or day.
-    const starts = [event.start, dayStart, lastStart,
+    const starts = [event.start, dayStart, lastStart, ...(date === now.date ? [now.minute] : []),
       ...occupied.flatMap(other => [other.start - duration, other.end])];
     for (const start of starts) {
-      if (start < dayStart || start > lastStart) continue;
+      if (start < dayStart || start > lastStart || isPastStart({ date, start }, now)) continue;
       const draft = { ...event, date, start, end: start + duration };
       const distance = Math.abs(offset * 1440 + start - event.start);
       if ((!best || distance < best.distance) && !occupied.some(other => overlaps(other, draft))) {
@@ -83,12 +107,12 @@ function closestSlot(events: Event[], event: Event) {
   return best;
 }
 
-export function resolveOverlap(events: Event[], pair: readonly [Event, Event], priorities = defaultPriorities) {
+export function resolveOverlap(events: Event[], pair: readonly [Event, Event], priorities = defaultPriorities, now = currentTime(), deadlines: Record<string, string> = {}) {
   const flexible = pair.filter(event => !event.locked);
   if (!flexible.length) return;
   const lowest = Math.min(...flexible.map(event => eventPriority(event, priorities)));
   return flexible.filter(event => eventPriority(event, priorities) === lowest)
-    .map(event => closestSlot(events, event))
+    .map(event => closestSlot(events, event, now, event.taskId ? deadlines[event.taskId] : undefined))
     .filter(slot => slot !== undefined)
     .sort((a, b) => a.distance - b.distance)[0]?.draft;
 }
@@ -100,7 +124,7 @@ const normalize = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}
 const weekdayPattern = 'lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo';
 const monthDatePattern = String.raw`\d{1,2}(?:\/\d{1,2}(?:\/\d{4})?|\s+de\s+[a-z]+(?:\s+de\s+\d{4})?)?`;
 const countedWeekday = String.raw`(?:(?:${weekdayPattern})\s+\d{1,2}|\d{1,2}\s+(?:${weekdayPattern}))`;
-const axelDay = String.raw`((?:(?:siguiente|pr[óo]ximo)\s+)?(?:${weekdayPattern})|${countedWeekday}|${monthDatePattern})`;
+const axelDay = String.raw`(hoy|mañana|pasado\s+mañana|(?:(?:siguiente|pr[óo]ximo)\s+)?(?:${weekdayPattern})|${countedWeekday}|${monthDatePattern})`;
 const eventWithDay = new RegExp(String.raw`^(.+?)\s+el\s+(?:día\s+)?${axelDay}$`, 'iu');
 const moveWithDay = new RegExp(String.raw`^(.+?)\s+(?:el|al|para\s+el)\s+(?:día\s+)?${axelDay}$`, 'iu');
 const moveFromDay = new RegExp(String.raw`^(.+?)\s+del\s+(?:d[ií]a\s+)?${axelDay}$`, 'iu');
@@ -119,7 +143,10 @@ function numberedWeekday(selected: string, weekday: number, day: number): string
 }
 
 function axelDate(day: string, selected: string): string | undefined {
-  const normalized = normalize(day);
+  const normalized = normalize(day).replace(/\s+/g, ' ');
+  if (normalized === 'hoy') return selected;
+  if (normalized === 'manana') return addDays(selected, 1);
+  if (normalized === 'pasado manana') return addDays(selected, 2);
   const next = /^(?:siguiente|proximo)\s+/.test(normalized);
   const weekday = weekdays.indexOf(normalized.replace(/^(?:siguiente|proximo)\s+/, ''));
   if (weekday >= 0) {
@@ -153,7 +180,7 @@ function readAxelSchedule(input: string, selected: string, move = false) {
   if (!match) return;
   const [, eventText, range, startText, endText, name] = match;
   if (Boolean(range) !== Boolean(endText)) return;
-  const withDay = eventText.match(move ? moveWithDay : eventWithDay);
+  const withDay = eventText.match(move ? moveWithDay : eventWithDay) ?? eventText.match(/^(.+?)\s+(?:(?:para|a)\s+)?(pasado\s+mañana|mañana|hoy)$/iu);
   const date = withDay ? axelDate(withDay[2], selected) : undefined;
   if (withDay && !date) return;
   const title = (withDay?.[1] ?? eventText).trim();
@@ -164,8 +191,8 @@ function readAxelSchedule(input: string, selected: string, move = false) {
   return { title, date, start, end, name };
 }
 
-export function parseAxel(input: string, selected: string): Draft | undefined {
-  const schedule = readAxelSchedule(input, selected);
+export function parseAxel(input: string, selected: string, today = todayKey()): Draft | undefined {
+  const schedule = readAxelSchedule(input, today);
   if (!schedule) return;
   const { date = selected, start, end = start + 60, name } = schedule;
   const title = schedule.title.replace(/^tengo\s+(?:(?:un|una)\s+)?/iu, '').trim();
@@ -180,24 +207,24 @@ const moveDayOnly = new RegExp(String.raw`^(.+?)\s+(?:al|para\s+el)\s+(?:d[ií]a
 
 // Without a time ("mueve el laboratorio al jueves"), the event keeps its start time and duration.
 function readAxelDayOnlyMove(input: string, selected: string) {
-  const match = input.trim().match(moveDayOnly);
+  const match = input.trim().match(moveDayOnly) ?? input.trim().match(/^(.+?)\s+(?:a|para)\s+(pasado\s+mañana|mañana|hoy)\s*[.!]?$/iu);
   if (!match) return;
   const date = axelDate(match[2], selected);
   if (!date) return;
   return { title: match[1].trim(), date, start: undefined, end: undefined, name: undefined };
 }
 
-export function parseAxelMove(input: string, selected: string) {
+export function parseAxelMove(input: string, selected: string, today = todayKey()) {
   const command = input.trim().match(moveVerb);
   if (!command) return undefined;
-  const schedule = readAxelSchedule(command[1], selected, true) ?? readAxelDayOnlyMove(command[1], selected);
+  const schedule = readAxelSchedule(command[1], today, true) ?? readAxelDayOnlyMove(command[1], today);
   if (!schedule || schedule.name) return null;
   const origin = schedule.title.match(moveFromDay);
   if (!origin) return { ...schedule, fromDate: undefined };
 
   const [, title, day] = origin;
   // A bare weekday identifies an event in the selected week, even if the day has passed.
-  const reference = weekdays.includes(normalize(day)) ? weekStart(selected) : selected;
+  const reference = weekdays.includes(normalize(day)) ? weekStart(selected) : today;
   const fromDate = axelDate(day, reference);
   return fromDate ? { ...schedule, title, fromDate } : null;
 }
@@ -236,22 +263,22 @@ export const mail: readonly MailItem[] = [
   {
     id: 'practice-rescheduled', targetId: 'seed-7', sender: 'Equipo de prácticas',
     time: '10:05', title: 'Cambio de hora de la reunión de prácticas',
-    text: 'La reunión de prácticas del miércoles a las 16:00 pasa al jueves 26 de noviembre, de 10:00 a 11:30.',
+    text: `La reunión de prácticas del ${dateLabel(demoDay, { weekday: 'long', day: 'numeric', month: 'long' })} a las 16:00 pasa al ${dateLabel(addDays(demoDay, 1), { weekday: 'long', day: 'numeric', month: 'long' })}, de 10:00 a 11:30.`,
     date: addDays(demoDay, 1), start: minutes(10), end: minutes(11, 30), calendar: 'work',
   },
-  { id: 'lab', sender: 'Coordinación académica', time: '09:24', title: 'Tutoría de laboratorio', text: 'Sesión de repaso el miércoles a las 11:30 en el aula B02.', date: demoDay, start: minutes(11, 30), end: minutes(12, 30), calendar: 'uni' },
-  { id: 'sync', sender: 'Equipo de prácticas', time: '08:51', title: 'Seguimiento de prácticas', text: 'Revisión de tareas este miércoles a las 16:30.', date: demoDay, start: minutes(16, 30), end: minutes(17, 30), calendar: 'work' },
+  { id: 'lab', sender: 'Coordinación académica', time: '09:24', title: 'Tutoría de laboratorio', text: `Sesión de repaso el ${dateLabel(demoDay, { weekday: 'long', day: 'numeric', month: 'long' })} a las 11:30 en el aula B02.`, date: demoDay, start: minutes(11, 30), end: minutes(12, 30), calendar: 'uni' },
+  { id: 'sync', sender: 'Equipo de prácticas', time: '08:51', title: 'Seguimiento de prácticas', text: `Revisión de tareas el ${dateLabel(demoDay, { weekday: 'long', day: 'numeric', month: 'long' })} a las 16:30.`, date: demoDay, start: minutes(16, 30), end: minutes(17, 30), calendar: 'work' },
   {
     id: 'redes-p5', sender: 'Profesorado de Redes', time: '11:42', title: 'Informe de la práctica 5',
-    text: 'Recordad que el informe de la práctica 5 se entrega el lunes 30 de noviembre por el campus. Calculad unas 3 horas de trabajo.',
+    text: `Recordad que el informe de la práctica 5 se entrega el ${dateLabel(addDays(demoDay, 5), { weekday: 'long', day: 'numeric', month: 'long' })} por el campus. Calculad unas 3 horas de trabajo.`,
     suggest: 'task', due: addDays(demoDay, 5), estimate: 180, groupId: 'task-redes',
     date: addDays(demoDay, 4), start: minutes(10), end: minutes(13), calendar: 'uni',
   },
   {
-    id: 'bd-sql', sender: 'Profesorado de Bases de datos', time: '10:30', title: 'Ejercicios de SQL para el martes',
-    text: 'Tenéis una hoja de ejercicios de consultas SQL para entregar el martes 1 de diciembre. Es corta, una hora y media como mucho.',
+    id: 'bd-sql', sender: 'Profesorado de Bases de datos', time: '10:30', title: 'Ejercicios de SQL',
+    text: `Tenéis una hoja de ejercicios de consultas SQL para entregar el ${dateLabel(addDays(demoDay, 6), { weekday: 'long', day: 'numeric', month: 'long' })}. Es corta, una hora y media como mucho.`,
     suggest: 'task', due: addDays(demoDay, 6), estimate: 90, groupId: 'task-bd',
     date: addDays(demoDay, 5), start: minutes(17), end: minutes(18, 30), calendar: 'uni',
   },
-  { id: 'plan', sender: 'Ana García', time: 'Ayer', title: 'Café para ponernos al día', text: '¿Nos vemos el jueves a las 17:00?', date: addDays(demoDay, 1), start: minutes(17), end: minutes(18), calendar: 'personal' },
+  { id: 'plan', sender: 'Ana García', time: 'Ayer', title: 'Café para ponernos al día', text: `¿Nos vemos el ${dateLabel(addDays(demoDay, 1), { weekday: 'long', day: 'numeric', month: 'long' })} a las 17:00?`, date: addDays(demoDay, 1), start: minutes(17), end: minutes(18), calendar: 'personal' },
 ];

@@ -1,8 +1,8 @@
 import './style.css';
 import { ArrowUp, Bell, BookOpen, BriefcaseBusiness, CalendarDays, Check, ChevronLeft, ChevronRight, CircleCheck, Folder, GraduationCap, Heart, Inbox, ListChecks, Lock, PanelRightClose, Pencil, Plus, SlidersHorizontal, Sparkles, TriangleAlert, X } from 'lucide-static';
-import { addDays, calendars, clock, conflicts, dateLabel, dayEnd, dayStart, defaultPriorities, demoDay, eventPriority, findEventsToMove, mail, nextSlot, overlapPairs, overlaps, parseAxel, parseAxelMove, priorityLabels, resolveOverlap, seedEvents, weekStart } from './domain';
+import { addDays, calendars, clock, conflicts, currentTime, dateLabel, dayEnd, dayStart, defaultPriorities, demoDay, eventPriority, isPastStart, todayKey, findEventsToMove, mail, nextSlot, overlapPairs, overlaps, parseAxel, parseAxelMove, priorityLabels, resolveOverlap, seedEvents, weekStart } from './domain';
 import type { CalendarId, Draft, Event, Priority } from './domain';
-import { childrenOf, daysUntil, descendantIds, dueLabel, durationLabel, openTasks, possibleParents, progress, recommendSessions, removeTask, seedTasks, setDone, sortTasks, taskPath, updateTask } from './tasks';
+import { childrenOf, daysUntil, descendantIds, dueLabel, durationLabel, openTasks, possibleParents, progress, recommendSessions, reconcileTasks, removeTask, seedTasks, setDone, sortTasks, taskPath, updateTask, taskPlanning, planningDeadline, ancestors, bookedSessions } from './tasks';
 import { computeAlerts } from './alerts';
 import type { TaskKind, TaskNode } from './tasks';
 
@@ -20,7 +20,8 @@ function restore(): Stored {
   return { events: seedEvents, priorities: { ...defaultPriorities } };
 }
 let { events, priorities, resolvedChanges = [], tasks = seedTasks, dismissedAlerts = [] } = restore();
-let selected = demoDay;
+tasks = reconcileTasks(tasks);
+let selected = todayKey();
 let view: 'week' | 'day' = 'week';
 let page: 'agenda' | 'inbox' | 'tasks' = 'agenda';
 let showDone = false;
@@ -33,7 +34,7 @@ const visible = new Set<CalendarId>(calendars.map(calendar => calendar.id));
 let toastTimer: number | undefined;
 
 function save() {
-  try { localStorage.setItem(storageKey, JSON.stringify({ events, priorities, resolvedChanges, tasks, dismissedAlerts })); }
+  try { localStorage.setItem(storageKey, JSON.stringify({ events, priorities, resolvedChanges, tasks, dismissedAlerts, demoAnchor: demoDay })); }
   catch { notify('Los cambios estarán disponibles durante esta sesión.'); }
 }
 const escape = (value: string) => value.replace(/[&<>"']/g, char =>
@@ -127,20 +128,20 @@ function agenda() {
   const rangeEvents = events.filter(event => days.includes(event.date));
   const conflictingEvents = rangeEvents.filter(event => rangeEvents.some(other => other.id !== event.id && overlaps(other, event)));
   const shown = rangeEvents.filter(event => visible.has(event.calendar));
-  const zone = dateLabel(selected, { hour: 'numeric', timeZoneName: 'short', timeZone: 'Europe/Madrid' }).split(' ').at(-1);
+  const zone = dateLabel(selected, { hour: 'numeric', timeZoneName: 'short' }).split(' ').at(-1);
   return `<main class="main">
     <div class="section-head"><div><h1>Mi agenda</h1><p>Universidad, prácticas y vida personal en un solo lugar.</p></div>
       <button class="primary new-event" data-action="new">${icon('plus', 18)} Nuevo evento</button></div>
     <section class="schedule ${view === 'day' ? 'single-day' : ''}" aria-label="Calendario">
       <div class="schedule-toolbar">
-        <div class="date-navigation"><button data-action="today" class="outline" title="Ir al día de la demostración">Hoy</button>
+        <div class="date-navigation"><button data-action="today" class="outline" title="Ir a la fecha actual">Hoy</button>
           <div class="arrow-group">${btn('previous', 'Periodo anterior', 'chevron-left')}${btn('next', 'Periodo siguiente', 'chevron-right')}</div>
           <h2>${rangeLabel()}</h2></div>
         <div class="switch" aria-label="Vista de calendario"><button data-action="week" aria-pressed="${view === 'week'}">Semana</button><button data-action="day" aria-pressed="${view === 'day'}">Día</button></div>
       </div>
       <div class="schedule-scroll" tabindex="0" aria-label="Cuadrícula de horarios">
         <div class="schedule-inner" style="--days:${days.length}">
-          <div class="day-heads"><div class="timezone" title="Hora de Madrid">${zone}</div>
+          <div class="day-heads"><div class="timezone" title="Hora local">${zone}</div>
             ${days.map(day => `<button class="day-head ${day === selected ? 'selected' : ''}" data-date="${day}" aria-pressed="${day === selected}"><span>${dateLabel(day, { weekday: 'short' }).replace('.', '')}</span><strong>${Number(day.slice(-2))}</strong></button>`).join('')}
           </div>
           <div class="grid-body">
@@ -200,6 +201,11 @@ function inbox() {
   </main>`;
 }
 const pendingTasks = () => openTasks(tasks);
+const deadlines = () => Object.fromEntries(tasks.filter(task => task.due).map(task => [task.id, planningDeadline(task)!]));
+const latestFor = (draft: Draft, original?: Event) => {
+  const task = tasks.find(item => item.id === (draft.taskId ?? original?.taskId));
+  return task ? planningDeadline(task) : undefined;
+};
 const slotLabel = (slot: { date: string; start: number; end: number }) =>
   `${cap(dateLabel(slot.date, { weekday: 'long', day: 'numeric', month: 'short' }))} · ${clock(slot.start)} – ${clock(slot.end)}`;
 const activeAlerts = () => computeAlerts(tasks, events, mail.filter(mailNeedsAction)
@@ -222,11 +228,11 @@ function bell() {
     ${alertsOpen ? alertsPanel() : ''}</div>`;
 }
 function recommend(taskId?: string) {
-  const recommendations = recommendSessions(tasks, events, demoDay, taskId ? Infinity : 1);
+  const recommendations = recommendSessions(tasks, events, currentTime(), taskId ? Infinity : 1);
   const rec = taskId ? recommendations.find(item => item.task.id === taskId) : recommendations[0];
   pending = undefined;
   if (!rec) {
-    reply(taskId ? 'Ya no encuentro un hueco libre para esa tarea antes de su entrega.' : 'No tienes tareas con fecha límite sin tiempo reservado. ¡Vas al día!');
+    reply(taskId ? 'No queda tiempo por reservar para esta tarea o no encuentro un hueco disponible.' : 'No encuentro sesiones disponibles para tareas con trabajo sin reservar. Revisa las fechas límite y los huecos de tu agenda.');
     return;
   }
   messages.push({ type: 'assistant', text: `Te propongo trabajar en «${rec.task.title}» el ${slotLabel(rec).toLowerCase()}. ${rec.reason}` });
@@ -254,6 +260,14 @@ function taskMeta(task: TaskNode) {
     const days = daysUntil(task.due);
     parts.push(`<span class="task-due ${days < 0 ? 'late' : days <= 2 ? 'soon' : ''}">${dueLabel(task.due)}</span>`);
   }
+  if (task.kind === 'task' && !task.done) {
+    if (task.priority === 3) parts.push('<span class="task-priority">Alta</span>');
+    if (task.priority === 1) parts.push('<span>Baja</span>');
+    if (!ancestors(tasks, task.id).some(parent => parent.kind === 'task')) {
+      const plan = taskPlanning(tasks, events, task);
+      parts.push(`<span class="task-planning" title="Trabajo pendiente · tiempo reservado hasta la entrega · tiempo sin reservar">${durationLabel(plan.remaining)} pendientes · ${durationLabel(plan.reserved)} reservadas · ${durationLabel(plan.unreserved)} sin reservar</span>`);
+    }
+  }
   return parts.join('');
 }
 function taskTree(parentId: string | undefined, calendar: CalendarId): string {
@@ -267,9 +281,9 @@ function taskTree(parentId: string | undefined, calendar: CalendarId): string {
       <div class="task-row">
         ${kids.length ? `<button class="task-toggle${open ? ' open' : ''}" data-task-toggle="${task.id}" aria-label="${open ? 'Contraer' : 'Desplegar'} ${label}" aria-expanded="${open}">${icon('chevron-right', 15)}</button>` : '<span class="task-toggle-spacer"></span>'}
         ${task.kind === 'task'
-          ? `<label class="task-check"><input type="checkbox" data-task-done="${task.id}" ${task.done ? 'checked' : ''}><span class="sr-only">Completar ${label}</span><span class="task-box">${icon('check', 12)}</span></label>`
+          ? `<label class="task-check"><input type="checkbox" data-task-done="${task.id}" ${task.done ? 'checked' : ''} ${progress(tasks, task.id).done > 0 && !task.done ? 'data-partial="true"' : ''}><span class="sr-only">Completar ${label}</span><span class="task-box">${icon('check', 12)}</span></label>`
           : `<span class="task-folder">${icon('folder', 16)}</span>`}
-        <span class="task-title">${label}</span>
+        ${kids.length ? `<button class="task-title task-title-toggle" data-task-toggle="${task.id}" aria-expanded="${open}">${label}</button>` : `<span class="task-title">${label}</span>`}
         <span class="task-meta">${taskMeta(task)}</span>
         <span class="task-actions">
           <button class="icon-btn" data-task-add="${task.id}" title="Añadir dentro" aria-label="Añadir dentro de ${label}">${icon('plus', 15)}</button>
@@ -344,19 +358,22 @@ function proposal() {
   const blocked = Boolean(original?.locked);
   const stale = Boolean(pending.overlapWith && (!original || !overlapping || !overlaps(original, overlapping)));
   const busy = conflicts(otherEvents, pending, priorities);
-  const alternative = busy.length && !pending.overlapWith && !blocked ? nextSlot(otherEvents, pending) : undefined;
+  const past = isPastStart(pending);
+  const latest = latestFor(pending, original);
+  const late = Boolean(latest && pending.date > latest);
+  const alternative = (busy.length || past) && !pending.overlapWith && !blocked ? nextSlot(otherEvents, pending, currentTime(), latest) : undefined;
   const update = Boolean(pending.targetId);
   const fromMail = update && pending.source === 'mail';
   const missing = update && !original;
   const confirmLabel = update ? 'Confirmar cambio' : 'Confirmar';
   const alternativeLabel = pending.source === 'manual' ? 'Guardar en este hueco' : 'Usar hueco';
-  const actions = busy.length
+  const actions = busy.length || past
     ? `${alternative ? `<button class="primary" data-action="alternative">${alternativeLabel}</button>` : ''}
-       ${fromMail ? '<button class="outline" data-action="accept-overlap">Aceptar con solape</button>' : ''}`
+       ${fromMail && !past && !late ? '<button class="outline" data-action="accept-overlap">Aceptar con solape</button>' : ''}`
     : `<button class="primary" data-action="confirm">${confirmLabel}</button>`;
-  const warning = missing || blocked || stale || busy.length > 0;
+  const warning = missing || blocked || stale || past || late || busy.length > 0;
   const status = missing ? 'Evento original no disponible' : blocked ? 'Horario bloqueado' :
-    stale ? 'El solape ya no está disponible' : busy.length ? 'Hay un conflicto' :
+    stale ? 'El solape ya no está disponible' : past ? 'Ese horario ya ha pasado' : late ? 'El horario supera la fecha límite' : busy.length ? 'Hay un conflicto' :
     overlapping ? 'Propuesta para resolver el solape' : 'Horario disponible';
   return `<section class="proposal" aria-label="${update ? 'Propuesta de cambio de horario' : 'Propuesta de evento'}">
     <div class="proposal-title ${warning ? 'warning' : ''}">${icon(warning ? 'triangle-alert' : 'circle-check', 17)}
@@ -368,9 +385,9 @@ function proposal() {
     </dl>` : `<div>${eventSchedule(pending)}</div>`}
     <div class="${pending.calendar} proposal-calendar"><span class="dot"></span>${calendarOf(pending.calendar).name}</div>
     ${overlapping && !stale && !blocked ? `<p class="slot-explanation">Se mantiene «${escape(overlapping.title)}» en su horario.</p>` : ''}
-    ${busy.length && !missing && !blocked && !stale ? `<ul>${busy.map(event => `<li><strong>${escape(event.title)}</strong> · ${eventTime(event)}</li>`).join('')}</ul>
+    ${(busy.length || past) && !missing && !blocked && !stale ? `<ul>${busy.map(event => `<li><strong>${escape(event.title)}</strong> · ${eventTime(event)}</li>`).join('')}</ul>
       <div class="slot-explanation">${alternative ? `Siguiente hueco <strong>${eventSchedule(alternative)}</strong>` : pending.overlapWith ? 'Vuelve a resolver el solape para revisar otro horario.' : 'No hay un hueco libre en los próximos 7 días.'}</div>` : ''}
-    <div class="proposal-actions"><button class="outline" data-action="dismiss">${fromMail ? 'Volver al correo' : 'Descartar'}</button>${missing || blocked || stale ? '' : actions}</div>
+    <div class="proposal-actions"><button class="outline" data-action="dismiss">${fromMail ? 'Volver al correo' : 'Descartar'}</button>${missing || blocked || stale || late ? '' : actions}</div>
   </section>`;
 }
 function eventChoices() {
@@ -400,8 +417,9 @@ function render() {
   const previousSchedule = root.querySelector('.schedule-scroll');
   const previousChat = root.querySelector('.conversation');
   root.innerHTML = `<header class="topbar"><button class="brand" data-action="agenda" aria-label="Axis, ir a agenda"><img src="${import.meta.env.BASE_URL}axis-logo.png" alt="Axis"></button>
-    <div class="top-actions"><span class="today-label">${icon('calendar-days', 16)} ${cap(dateLabel(demoDay, { weekday: 'long', day: 'numeric', month: 'long' }))}</span>${bell()}<button class="outline axel-toggle" data-action="toggle-axel" aria-pressed="${accentPanel}">${icon('sparkles', 16)} Axel</button></div>
+    <div class="top-actions"><span class="today-label">${icon('calendar-days', 16)} ${cap(dateLabel(todayKey(), { weekday: 'long', day: 'numeric', month: 'long' }))}</span>${bell()}<button class="outline axel-toggle" data-action="toggle-axel" aria-pressed="${accentPanel}">${icon('sparkles', 16)} Axel</button></div>
     </header><div class="workspace ${accentPanel ? '' : 'without-axel'}">${sidebar()}${page === 'agenda' ? agenda() : page === 'inbox' ? inbox() : tasksPage()}${accentPanel ? axel() : ''}</div>`;
+  root.querySelectorAll<HTMLInputElement>('input[data-partial]').forEach(input => { input.indeterminate = true; });
   const schedule = root.querySelector('.schedule-scroll');
   if (schedule && previousSchedule) {
     schedule.scrollLeft = previousSchedule.scrollLeft;
@@ -438,7 +456,7 @@ function proposeMove(event: Event, request: NonNullable<ReturnType<typeof parseA
     reply('El evento terminaría después de las 22:00. Prueba con una hora anterior o indica la hora de fin.');
     return;
   }
-  showProposal({ targetId: event.id, source: 'axel', title: event.title, calendar: event.calendar, date, start, end });
+  showProposal({ targetId: event.id, source: 'axel', title: event.title, calendar: event.calendar, date, start, end, taskId: event.taskId });
 }
 function sendMessage(message: string) {
   if (!message.trim()) return;
@@ -470,7 +488,7 @@ function sendMessage(message: string) {
   const draft = parseAxel(message, selected);
   if (draft) { showProposal(draft); return; }
   if (pending?.source === 'axel') pending = undefined;
-  messages.push({ type: 'assistant', text: 'Prueba con «Tengo una tutoría el jueves a las 17:00». También puedes decir «el siguiente jueves», «el jueves 3» o «el 27/11». Busco la primera fecha que encaje a partir del día seleccionado. «El siguiente» empieza a buscar el día posterior al seleccionado. Si omites el día, uso el seleccionado. Para indicar la duración, di «Estudiar mates el 3 de diciembre de 9 a 11». Si solo das la hora de inicio, reservo 1 hora. El horario va de 08:00 a 22:00.' });
+  messages.push({ type: 'assistant', text: 'Prueba con «Tengo una tutoría el jueves a las 17:00». También puedes decir «el siguiente jueves», «el jueves 3» o «el 27/11». Las fechas explícitas y relativas se interpretan desde hoy; también puedes decir «hoy», «mañana» o «pasado mañana». Si omites el día, uso el seleccionado. Para indicar la duración, di «Estudiar mates el 3 de diciembre de 9 a 11». Si solo das la hora de inicio, reservo 1 hora. El horario va de 08:00 a 22:00.' });
   render();
   scrollMessages();
 }
@@ -483,6 +501,16 @@ function confirmProposal(acceptOverlap = false) {
     render();
     return;
   }
+  const latest = latestFor(draft, original);
+  if (isPastStart(draft) || (latest && draft.date > latest)) { render(); scrollMessages(); return; }
+  if (draft.taskId && !original) {
+    const task = tasks.find(item => item.id === draft.taskId);
+    if (!task || task.done || taskPlanning(tasks, events, task).unreserved < draft.end - draft.start) {
+      pending = undefined;
+      reply('La planificación de esta tarea ha cambiado. Pide una nueva recomendación.');
+      return;
+    }
+  }
   if (targetId && (!original || original.locked)) {
     render();
     return;
@@ -493,7 +521,7 @@ function confirmProposal(acceptOverlap = false) {
       render();
       return;
     }
-    const current = resolveOverlap(events, [original, other], priorities);
+    const current = resolveOverlap(events, [original, other], priorities, currentTime(), deadlines());
     if (!current || current.id !== targetId || current.date !== draft.date || current.start !== draft.start || current.end !== draft.end) {
       pending = undefined;
       reply('La agenda cambió. Pulsa «Resolver solape» para revisar una propuesta nueva.');
@@ -602,13 +630,13 @@ function proposeResolution(firstId: string, secondId: string) {
     openOverlaps();
     return;
   }
-  const slot = resolveOverlap(events, [first, second], priorities);
+  const slot = resolveOverlap(events, [first, second], priorities, currentTime(), deadlines());
   dialog.close();
   if (!slot) {
     pending = undefined;
     moveSelection = undefined;
     accentPanel = true;
-    reply('No encuentro un hueco libre para el evento de menor prioridad en los seis días anteriores o posteriores al solape.');
+    reply('No encuentro un hueco libre para el evento de menor prioridad entre los seis días anteriores y posteriores al solape, sin usar fechas pasadas ni superar la entrega.');
     return;
   }
   const other = slot.id === first.id ? second : first;
@@ -629,14 +657,20 @@ function navigate(action: string, button: HTMLButtonElement) {
       break;
     case 'delete-task': {
       const node = tasks.find(task => task.id === button.dataset.id);
-      tasks = removeTask(tasks, button.dataset.id ?? '');
+      if (!node) break;
+      const gone = new Set([node.id, ...descendantIds(tasks, node.id)]);
+      const future = events.filter(event => event.taskId && gone.has(event.taskId) && !isPastStart(event));
+      if (!window.confirm(`¿Eliminar «${node.title}» y sus elementos internos?${future.length ? ` También se eliminarán ${future.length} sesiones futuras asociadas.` : ''}`)) return;
+      tasks = removeTask(tasks, node.id);
+      const removedSessions = new Set(future.map(event => event.id));
+      events = events.filter(event => !removedSessions.has(event.id)).map(event => event.taskId && gone.has(event.taskId) ? { ...event, taskId: undefined } : event);
       dialog.close();
       save();
       notify(node?.kind === 'group' ? 'Grupo eliminado' : 'Tarea eliminada');
       break;
     }
     case 'previous': case 'next': selected = addDays(selected, (action === 'next' ? 1 : -1) * (view === 'week' ? 7 : 1)); break;
-    case 'today': selected = demoDay; break;
+    case 'today': selected = todayKey(); break;
     case 'week': case 'day': view = action; break;
     case 'toggle-axel': accentPanel = !accentPanel; break;
     case 'new': openNew(); return;
@@ -655,7 +689,7 @@ function navigate(action: string, button: HTMLButtonElement) {
     case 'accept-overlap': confirmProposal(true); return;
     case 'alternative': {
       if (pending && !pending.overlapWith && !events.some(event => event.id === pending?.targetId && event.locked)) {
-        const alternative = nextSlot(events.filter(event => event.id !== pending?.targetId), pending);
+        const alternative = nextSlot(events.filter(event => event.id !== pending?.targetId), pending, currentTime(), latestFor(pending, events.find(event => event.id === pending?.targetId)));
         if (alternative) {
           pending = { ...pending, ...alternative };
           if (pending.source === 'manual') {
@@ -708,7 +742,17 @@ document.addEventListener('click', event => {
     if (alert.target.date) selected = alert.target.date;
     render();
     if (alert.target.eventId) openOverlaps(alert.target.eventId);
-    if (alert.target.taskId) recommend(alert.target.taskId);
+    if (alert.target.taskId) {
+      const task = tasks.find(item => item.id === alert.target.taskId);
+      if (task) {
+        visible.add(task.calendar);
+        const parents = new Set(ancestors(tasks, task.id).map(parent => parent.id));
+        tasks = tasks.map(item => parents.has(item.id) ? { ...item, collapsed: false } : item);
+        render();
+        root.querySelector<HTMLElement>(`[data-task-edit="${task.id}"]`)?.focus();
+      }
+      if (alert.action === 'Ver recomendación') recommend(alert.target.taskId);
+    }
   } else if (data.alertDismiss) {
     dismissedAlerts = [...dismissedAlerts, data.alertDismiss];
     save();
@@ -753,7 +797,14 @@ document.addEventListener('change', event => {
   const input = event.target as HTMLInputElement;
   if (input.dataset.taskDone) {
     const id = input.dataset.taskDone;
+    const previouslyDone = new Set(tasks.filter(task => task.done).map(task => task.id));
     tasks = setDone(tasks, id, input.checked);
+    const completed = tasks.filter(task => task.done && !previouslyDone.has(task.id));
+    const future = completed.flatMap(task => bookedSessions(events, task.id)).filter(event => !isPastStart(event));
+    if (future.length && window.confirm(`¿Liberar ${future.length} sesiones futuras de las tareas que acabas de completar?`)) {
+      const ids = new Set(future.map(event => event.id));
+      events = events.filter(event => !ids.has(event.id));
+    }
     save();
     render();
     root.querySelector<HTMLInputElement>(`[data-task-done="${id}"]`)?.focus();
@@ -820,7 +871,7 @@ document.addEventListener('submit', event => {
     const id = form.dataset.id;
     if (id) tasks = updateTask(tasks, id, fields);
     else {
-      tasks = [...tasks, { ...fields, mailId, id: crypto.randomUUID() }];
+      tasks = reconcileTasks([...tasks, { ...fields, mailId, id: crypto.randomUUID() }]);
       if (parent?.collapsed) tasks = updateTask(tasks, parent.id, { collapsed: false });
     }
     save();
@@ -860,7 +911,19 @@ document.addEventListener('submit', event => {
     }
   }
 });
+save();
 render();
+// Refresh at midnight, without interrupting an active dialog or input.
+let lastDate = todayKey();
+window.setInterval(() => {
+  const today = todayKey();
+  if (dialog.open || root.querySelector('#axel-message:focus')) return;
+  if (today !== lastDate) {
+    if (selected === lastDate) selected = today;
+    lastDate = today;
+    render();
+  }
+}, 30_000);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && alertsOpen) {
     alertsOpen = false;
