@@ -15,15 +15,19 @@ npm run dev
 
 ## Demo
 
-La agenda arranca el miércoles 25 de noviembre de 2026. Usa «Hoy» para volver a la fecha de la demo.
+La agenda arranca en la fecha local actual. «Hoy» vuelve a esa fecha. Los datos de ejemplo se generan al iniciar un espacio nuevo y conservan sus fechas al recargar; los espacios existentes conservan sus datos anteriores.
 
-1. Pulsa «Tutoría el jueves a las 17:00» en Axel y confirma el evento libre.
-2. Pulsa «Reunión el miércoles a las 16:30». Coincide con la reunión de prácticas. Pulsa «Usar hueco» y confirma la alternativa de las 19:30.
-3. Abre «Correo», revisa una propuesta y confírmala. En la bandeja, el correo queda marcado como «En agenda».
-4. En «Requieren acción», revisa el correo de cambio de la reunión de prácticas. Axel compara los dos horarios y detecta el solape con Ingeniería del software. Puedes aceptar el solape o elegir un hueco libre y confirmar. Axis mueve el evento original y marca el correo como «Cambio aplicado».
-5. Edita las prioridades desde «Mis calendarios» para ver cómo cambia el orden de correos y conflictos. Un filtro de visibilidad solo afecta a lo que se muestra en la cuadrícula.
+1. Crea un evento con Axel: «Tutoría mañana a las 17:00». Confirma el horario o usa un hueco alternativo futuro.
+2. En Tareas, despliega los grupos y completa subtareas. Reserva una sesión y comprueba cuánto trabajo sigue sin reservar.
+3. En Correo, revisa las propuestas de eventos y tareas.
+4. Edita las prioridades desde Mis calendarios; los horarios bloqueados no se mueven.
 
-Axel acepta frases como «Tengo una tutoría el jueves a las 17:00» y «Repasar física el 27 de noviembre a las 12:00 en Universidad». Los días de la semana se buscan a partir del día seleccionado, incluido ese mismo día. Con «el siguiente jueves» o «el próximo jueves», la búsqueda empieza al día siguiente del seleccionado. «El jueves 3» y «el 3 jueves» buscan la primera fecha en que coincidan tanto el día de la semana como el número de día del mes. También admite fechas como «el 27/11» y «el día 27». Una fecha sin año usa el año seleccionado. Un día sin mes usa el mes seleccionado. Si omites el día, Axel usa el día seleccionado. Para indicar un intervalo, escribe «Estudiar mates el 3 de diciembre de 9 a 11» o «Repasar el viernes de 9:30 a 11:15». Si solo indicas la hora de inicio, el evento dura una hora. El calendario por defecto es Personal. Las horas de agenda van de 08:00 a 22:00. Para una propuesta que se solapa, Axis busca el siguiente hueco en pasos de 15 minutos, durante un máximo de siete días. Las prioridades organizan los avisos y la bandeja. Un evento ocupado siempre cuenta al buscar huecos.
-
+Axel admite «hoy», «mañana», «pasado mañana», días de la semana y fechas explícitas desde la fecha real. Si no indicas fecha, una creación usa el día seleccionado. Al mover un evento sin indicar fecha, conserva su día original. Los horarios propuestos no pueden estar en el pasado. Las sesiones de tareas respetan su fecha límite (si ya venció, se puede planificar hoy).
 
 Puedes mover cualquier evento de la agenda desde Axel. Prueba «Cambia la reunión de prácticas a las 12:30» para mantener el día, o «Mueve la reunión de prácticas al viernes a las 12:30» para cambiar el día. Si solo indicas una hora de inicio se conserva la duración. Axel pide que elijas si hay varios eventos con el mismo nombre y comprueba el nuevo horario antes de que confirmes el cambio.
+
+## Planificación de tareas
+
+El árbol distingue trabajo pendiente estimado, minutos reservados antes de la entrega y minutos aún sin reservar. Una reserva no completa una tarea. Axel propone sesiones adicionales hasta cubrir el trabajo pendiente. Las tareas padre se recalculan tras completar, añadir, mover o eliminar subtareas, incluso con grupos intermedios. Al eliminar un árbol se pide confirmación; al completar una tarea se puede liberar sus sesiones futuras.
+
+Pruebas de lógica: `npm test`.
