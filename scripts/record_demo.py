@@ -94,55 +94,55 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         locator.first.evaluate("(el, active) => { el.style.outline=active?'3px solid #8a71ed':''; el.style.outlineOffset=active?'3px':''; }",active)
     def state():
         return page.evaluate("JSON.parse(localStorage.getItem('axis-sprint3-v1'))")
-    # 00–06: context. 06–22: one personal commitment by natural language.
-    until(6)
+    # 00–10: context. 10–35: one personal commitment by natural language.
+    until(10)
     click('#axel-message')
-    page.locator('#axel-message').press_sequentially('He quedado a tomar un café mañana a las 17:00',delay=65)
-    until(12)
+    page.locator('#axel-message').press_sequentially('He quedado a tomar un café mañana a las 17:00',delay=100)
+    until(20)
     click('#axel-form button')
     proposal=page.locator('.proposal')
     proposal.wait_for()
     highlight(proposal)
-    until(17)
+    until(27)
     click('.proposal [data-action="confirm"]')
     coffee=next(e for e in state()['events'] if 'café' in e['title'].lower())
     assert coffee['date']==tomorrow.isoformat() and coffee['start']==1020 and coffee['calendar']=='personal'
     coffee_event=page.locator('[data-event="'+coffee['id']+'"]')
     coffee_event.scroll_into_view_if_needed()
     highlight(coffee_event)
-    until(23)
+    until(35)
 
-    # 23–35: one new assignment, with date and estimated duration imported.
+    # 35–56: one new assignment, with date and estimated duration imported.
     click('nav [data-action="inbox"]')
     mail=page.locator('.mail-card').filter(has_text='Informe de la práctica 5').first
     mail.scroll_into_view_if_needed()
     highlight(mail)
-    until(29)
+    until(44)
     click('[data-mail-task="redes-p5"]')
     page.locator('#task-form').wait_for()
-    until(33)
+    until(50)
     click('#task-form button.primary')
     task=next(t for t in state()['tasks'] if t.get('mailId')=='redes-p5')
     assert task['estimate']==180 and task['parentId']=='task-redes'
     target=page.locator('.task-row').filter(has_text='Informe de la práctica 5').first
     target.wait_for()
     highlight(target)
-    until(37)
+    until(56)
 
-    # 37–49: one recommendation, one confirmation. No detour into subtasks.
+    # 56–76: one recommendation, one confirmation. No detour into subtasks.
     click('[data-recommend="'+task['id']+'"]')
     page.locator('.proposal').wait_for()
     highlight(page.locator('.proposal'))
-    until(43)
+    until(66)
     click('.proposal [data-action="confirm"]')
     session=next(e for e in state()['events'] if e.get('taskId')==task['id'])
     assert session['end']-session['start']==120
     session_event=page.locator('[data-event="'+session['id']+'"]')
     session_event.scroll_into_view_if_needed()
     highlight(session_event)
-    until(50)
+    until(76)
 
-    # 50–60: show the outcome; 3 hours pending, 2 reserved, 1 still to reserve.
+    # 76–90: show the outcome; 3 hours pending, 2 reserved, 1 still to reserve.
     click('nav [data-action="tasks"]')
     target=page.locator('.task-row').filter(has_text='Informe de la práctica 5').first
     target.scroll_into_view_if_needed()
@@ -150,13 +150,13 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     point(target.locator('.task-planning'))
     print('Final planning:',target.locator('.task-planning').inner_text(),flush=True)
     assert 'sin reservar' in target.locator('.task-planning').inner_text()
-    until(60)
+    until(90)
     video=page.video
     context.close()
     raw=Path(video.path())
     browser.close()
     subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',str(raw),
         '-vf','scale=1920:1080:flags=lanczos,fps=30,format=yuv420p',
-        '-t','60','-c:v','libx264','-preset','fast','-crf','19','-movflags','+faststart',
+        '-t','90','-c:v','libx264','-preset','fast','-crf','19','-movflags','+faststart',
         '-an','Axis_Happy_Path.mp4'],check=True)
     print('Created Axis_Happy_Path.mp4',flush=True)
