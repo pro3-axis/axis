@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { stripTypeScriptTypes } from 'node:module';
 async function load(path, imports = {}) {
   const source = await readFile(new URL('../src/' + path + '.ts', import.meta.url), 'utf8');
-  let { outputText: code } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext } });
+  let code = stripTypeScriptTypes(source);
   for (const [name, url] of Object.entries(imports)) {
     code = code.replaceAll('"' + name + '"', JSON.stringify(url)).replaceAll("'" + name + "'", JSON.stringify(url));
   }

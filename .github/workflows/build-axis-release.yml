@@ -1,0 +1,35 @@
+name: Build Axis Sprint 3 release
+on:
+  push:
+    branches: [deploy/sprint3-release]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Validate scheduling logic
+        run: npm test
+      - name: Type check and production build
+        run: npm run build
+      - name: Publish validated output to staging branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin deploy/sprint3-dist
+          git worktree add --detach /tmp/axis-dist origin/deploy/sprint3-dist
+          cp -a dist/. /tmp/axis-dist/
+          cd /tmp/axis-dist
+          touch .nojekyll
+          echo "$GITHUB_SHA" > release-sha.txt
+          git add -A
+          git commit -m "Build Axis Sprint 3 from $GITHUB_SHA"
+          git push origin HEAD:refs/heads/deploy/sprint3-dist
