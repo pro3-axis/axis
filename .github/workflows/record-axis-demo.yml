@@ -1,0 +1,33 @@
+name: Record Axis happy path
+on:
+  push:
+    branches:
+      - demo/happy-path-video
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: python -m pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          npm run dev -- --host 127.0.0.1 > /tmp/axis-vite.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5173 >/dev/null && break; sleep 1; done
+          python scripts/record_demo.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Axis-Happy-Path-MP4
+          path: Axis_Happy_Path.mp4
+          retention-days: 7
