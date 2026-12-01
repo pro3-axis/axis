@@ -1,6 +1,6 @@
 # Axis · Sprint 3
 
-Webapp de Proyectos III con Node.js, TypeScript y Vite. La agenda, Axel y el correo simulado funcionan en el navegador. Los eventos, las prioridades y los cambios de horario resueltos se guardan localmente.
+Webapp de Proyectos III con Node.js, TypeScript y Vite. La agenda, Axel y el correo simulado funcionan en el navegador. El MVP funciona en modo demostración: los cambios se mantienen solo durante la sesión de la página y se descartan al recargar.
 
 ## Arrancar
 
@@ -15,7 +15,7 @@ npm run dev
 
 ## Demo
 
-La agenda arranca en la fecha local actual. «Hoy» vuelve a esa fecha. Los datos de ejemplo se generan al iniciar un espacio nuevo y conservan sus fechas al recargar; los espacios existentes conservan sus datos anteriores.
+La agenda arranca en la fecha local actual. «Hoy» vuelve a esa fecha. Cada recarga restaura toda la agenda, las tareas, el correo pendiente, los avisos, las prioridades y la conversación de Axel a su estado inicial. Las fechas de ejemplo se regeneran respecto al día actual. Se ignoran los datos locales de las versiones anteriores.
 
 1. Crea un evento con Axel: «Tutoría mañana a las 17:00». Confirma el horario o usa un hueco alternativo futuro.
 2. En Tareas, despliega los grupos y completa subtareas. Reserva una sesión y comprueba cuánto trabajo sigue sin reservar.

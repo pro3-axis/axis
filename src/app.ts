@@ -1,26 +1,18 @@
 import './style.css';
 import { ArrowUp, Bell, BookOpen, BriefcaseBusiness, CalendarDays, Check, ChevronLeft, ChevronRight, CircleCheck, Folder, GraduationCap, Heart, Inbox, ListChecks, Lock, PanelRightClose, Pencil, Plus, SlidersHorizontal, Sparkles, TriangleAlert, X } from 'lucide-static';
-import { addDays, calendars, clock, conflicts, currentTime, dateLabel, dayEnd, dayStart, defaultPriorities, demoDay, eventPriority, isPastStart, todayKey, findEventsToMove, mail, nextSlot, overlapPairs, overlaps, parseAxel, parseAxelMove, priorityLabels, resolveOverlap, seedEvents, weekStart } from './domain';
+import { addDays, calendars, clock, conflicts, currentTime, dateLabel, dayEnd, dayStart, eventPriority, isPastStart, todayKey, findEventsToMove, mail, nextSlot, overlapPairs, overlaps, parseAxel, parseAxelMove, priorityLabels, resolveOverlap, weekStart } from './domain';
 import type { CalendarId, Draft, Event, Priority } from './domain';
-import { childrenOf, daysUntil, descendantIds, dueLabel, durationLabel, openTasks, possibleParents, progress, recommendSessions, reconcileTasks, removeTask, seedTasks, setDone, sortTasks, taskPath, updateTask, taskPlanning, planningDeadline, ancestors, bookedSessions } from './tasks';
+import { childrenOf, daysUntil, descendantIds, dueLabel, durationLabel, openTasks, possibleParents, progress, recommendSessions, reconcileTasks, removeTask, setDone, sortTasks, taskPath, updateTask, taskPlanning, planningDeadline, ancestors, bookedSessions } from './tasks';
 import { computeAlerts } from './alerts';
+import { initialDemoState } from './demo';
 import type { TaskKind, TaskNode } from './tasks';
 
 const root = document.querySelector<HTMLDivElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#dialog')!;
 const toast = document.querySelector<HTMLDivElement>('#toast')!;
-const storageKey = 'axis-sprint3-v1';
-type Stored = { events: Event[]; priorities: typeof defaultPriorities; resolvedChanges?: string[]; tasks?: TaskNode[]; dismissedAlerts?: string[] };
 type Proposal = Draft & { targetId?: string; overlapWith?: string };
-function restore(): Stored {
-  try {
-    const stored = localStorage.getItem(storageKey);
-    if (stored) return JSON.parse(stored) as Stored;
-  } catch { /* Start with the demo when storage is unavailable. */ }
-  return { events: seedEvents, priorities: { ...defaultPriorities } };
-}
-let { events, priorities, resolvedChanges = [], tasks = seedTasks, dismissedAlerts = [] } = restore();
-tasks = reconcileTasks(tasks);
+// The demo is deliberately ephemeral. Do not restore legacy localStorage records.
+let { events, priorities, resolvedChanges, tasks, dismissedAlerts } = initialDemoState();
 let selected = todayKey();
 let view: 'week' | 'day' = 'week';
 let page: 'agenda' | 'inbox' | 'tasks' = 'agenda';
@@ -33,10 +25,6 @@ let messages: { type: 'user' | 'assistant'; text: string }[] = [];
 const visible = new Set<CalendarId>(calendars.map(calendar => calendar.id));
 let toastTimer: number | undefined;
 
-function save() {
-  try { localStorage.setItem(storageKey, JSON.stringify({ events, priorities, resolvedChanges, tasks, dismissedAlerts, demoAnchor: demoDay })); }
-  catch { notify('Los cambios estarán disponibles durante esta sesión.'); }
-}
 const escape = (value: string) => value.replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 const icons = {
@@ -550,7 +538,6 @@ function applyEvent(draft: Draft, original?: Event, acceptOverlap = false) {
   visible.add(draft.calendar);
   selected = draft.date;
   page = 'agenda';
-  save();
   if (draft.source === 'axel' && !original) messages.push({ type: 'assistant', text: `«${draft.title}» está en tu agenda el ${dateLabel(draft.date, { weekday: 'long', day: 'numeric', month: 'long' })} de ${clock(draft.start)} a ${clock(draft.end)}.` });
   render();
   scrollMessages();
@@ -653,7 +640,6 @@ function navigate(action: string, button: HTMLButtonElement) {
     case 'alerts': alertsOpen = !alertsOpen; break;
     case 'dismiss-alerts':
       dismissedAlerts = [...new Set([...dismissedAlerts, ...activeAlerts().map(alert => alert.id)])];
-      save();
       break;
     case 'delete-task': {
       const node = tasks.find(task => task.id === button.dataset.id);
@@ -665,7 +651,6 @@ function navigate(action: string, button: HTMLButtonElement) {
       const removedSessions = new Set(future.map(event => event.id));
       events = events.filter(event => !removedSessions.has(event.id)).map(event => event.taskId && gone.has(event.taskId) ? { ...event, taskId: undefined } : event);
       dialog.close();
-      save();
       notify(node?.kind === 'group' ? 'Grupo eliminado' : 'Tarea eliminada');
       break;
     }
@@ -705,7 +690,6 @@ function navigate(action: string, button: HTMLButtonElement) {
     case 'delete':
       events = events.filter(event => event.id !== button.dataset.id);
       dialog.close();
-      save();
       notify('Evento eliminado');
       break;
     default: return;
@@ -731,7 +715,6 @@ document.addEventListener('click', event => {
     proposeResolution(first, second);
   } else if (data.taskToggle) {
     tasks = tasks.map(task => task.id === data.taskToggle ? { ...task, collapsed: !task.collapsed } : task);
-    save();
     render();
     root.querySelector<HTMLButtonElement>(`[data-task-toggle="${data.taskToggle}"]`)?.focus();
   } else if (data.alertGo) {
@@ -755,7 +738,6 @@ document.addEventListener('click', event => {
     }
   } else if (data.alertDismiss) {
     dismissedAlerts = [...dismissedAlerts, data.alertDismiss];
-    save();
     render();
     root.querySelector<HTMLButtonElement>('[data-alert-go], [data-action="alerts"]')?.focus();
   } else if (data.recommend) {
@@ -805,7 +787,6 @@ document.addEventListener('change', event => {
       const ids = new Set(future.map(event => event.id));
       events = events.filter(event => !ids.has(event.id));
     }
-    save();
     render();
     root.querySelector<HTMLInputElement>(`[data-task-done="${id}"]`)?.focus();
     return;
@@ -846,7 +827,6 @@ document.addEventListener('submit', event => {
       const rank = Number(data.get(id));
       if (rank === 1 || rank === 2 || rank === 3) priorities[id] = rank;
     }
-    save();
     dialog.close();
     render();
     notify('Prioridades guardadas');
@@ -874,7 +854,6 @@ document.addEventListener('submit', event => {
       tasks = reconcileTasks([...tasks, { ...fields, mailId, id: crypto.randomUUID() }]);
       if (parent?.collapsed) tasks = updateTask(tasks, parent.id, { collapsed: false });
     }
-    save();
     dialog.close();
     page = 'tasks';
     visible.add(fields.calendar);
@@ -882,7 +861,6 @@ document.addEventListener('submit', event => {
     notify(id ? 'Cambios guardados' : kind === 'group' ? 'Grupo creado' : 'Tarea creada');
   } else if (form.id === 'event-settings') {
     events = events.map(item => item.id === form.dataset.id ? { ...item, ...readEventSettings(data) } : item);
-    save();
     dialog.close();
     render();
     notify('Ajustes del evento guardados');
@@ -911,7 +889,6 @@ document.addEventListener('submit', event => {
     }
   }
 });
-save();
 render();
 // Refresh at midnight, without interrupting an active dialog or input.
 let lastDate = todayKey();

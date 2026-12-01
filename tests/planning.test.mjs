@@ -12,7 +12,8 @@ async function load(path, imports = {}) {
   return [await import(url), url];
 }
 const [d, domainUrl] = await load('domain');
-const [t] = await load('tasks', { './domain': domainUrl });
+const [t, tasksUrl] = await load('tasks', { './domain': domainUrl });
+const [demo] = await load('demo', { './domain': domainUrl, './tasks': tasksUrl });
 const now = { date: '2026-12-01', minute: 617 };
 const event = (id, start, end, fields = {}) => ({ id, title: id, date: now.date, calendar: 'uni', source: 'manual', start, end, ...fields });
 const task = (id, fields = {}) => ({ id, title: id, kind: 'task', calendar: 'uni', due: now.date, ...fields });
@@ -59,4 +60,28 @@ test('nested groups propagate completion and new subtasks reopen parents', () =>
   assert.deepEqual(t.progress(nodes, 'p'), { done: 1, total: 2 });
   nodes = t.removeTask(nodes, 'y');
   assert.equal(nodes.find(n => n.id === 'p').done, true);
+});
+
+test('demo resets all changes and restores actionable mail', () => {
+  const initial = demo.initialDemoState();
+  const baseline = demo.initialDemoState();
+  initial.events.splice(0, 1);
+  initial.events[0].title = 'Changed';
+  initial.events.push(event('mail-event', 900, 960, { mailId: 'plan' }));
+  initial.tasks = t.removeTask(initial.tasks, 'task-redes');
+  initial.tasks.push(task('mail-task', { mailId: 'redes-p5' }));
+  initial.tasks[0].title = 'Changed';
+  initial.priorities.uni = 1;
+  initial.resolvedChanges.push('practice-rescheduled');
+  initial.dismissedAlerts.push('test');
+  const reset = demo.initialDemoState();
+  assert.deepEqual(reset, baseline);
+  assert.ok(reset.tasks.some(t => t.id === 'task-redes'));
+  assert.ok(reset.tasks.some(t => t.id === 'task-bd'));
+  for (const item of d.mail) {
+    assert.ok(!reset.tasks.some(t => t.mailId === item.id));
+    assert.ok(!reset.events.some(e => e.mailId === item.id));
+    if (item.targetId) assert.ok(reset.events.some(e => e.id === item.targetId));
+  }
+  assert.equal(d.demoDay, d.todayKey());
 });

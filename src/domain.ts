@@ -31,18 +31,8 @@ export type TimeReference = ReturnType<typeof currentTime>;
 export function isPastStart(draft: Pick<Draft, 'date' | 'start'>, now = currentTime()) {
   return draft.date < now.date || (draft.date === now.date && draft.start < now.minute);
 }
-// Keep existing demo records stable; a new space starts with relative examples.
-function demoAnchor() {
-  try {
-    const saved = localStorage.getItem('axis-sprint3-v1');
-    if (saved) {
-      const anchor = JSON.parse(saved)?.demoAnchor;
-      return typeof anchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(anchor) ? anchor : '2026-11-25';
-    }
-  } catch { /* Storage is optional. */ }
-  return todayKey();
-}
-export const demoDay = demoAnchor();
+// Every reload starts a fresh demo anchored to the real local date.
+export const demoDay = todayKey();
 export const fromKey = (key: string) => new Date(key + 'T12:00:00');
 export function addDays(key: string, days: number) {
   const date = fromKey(key);
